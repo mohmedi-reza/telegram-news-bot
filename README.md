@@ -101,7 +101,8 @@ python -m src.main admin-bot
    - `DEST_CHANNEL`
    - `GROQ_API_KEY` (یا Gemini/OpenRouter)
    - اختیاری: `ADMIN_CHAT_ID`
-3. Workflow فایل `.github/workflows/poll.yml` هر ۱۰ دقیقه یک‌بار اجرا می‌شود.
+3. Workflow فایل `.github/workflows/poll.yml` هر **۵ دقیقه** منابع را چک می‌کند؛ فقط پست‌های جدید را جستجو/تحلیل می‌کند و در صورت تأیید منتشر می‌کند.
+   (برای کانال دیگران webhook لحظه‌ای وجود ندارد؛ ۵ دقیقه حداقل فاصله رایگان GitHub Actions است.)
 4. برای جلوگیری از خاموش شدن cron در ریپوی عمومی بعد از ۶۰ روز بی‌فعالیتی، ماهی یک کامیت کوچک بزن یا دستی `workflow_dispatch` کن.
 
 ## جریان کار

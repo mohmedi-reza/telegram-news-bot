@@ -2,8 +2,9 @@ name: Poll news sources
 
 on:
   schedule:
-    # هر ۱۰ دقیقه (UTC) — رایگان روی GitHub Actions
-    - cron: "*/10 * * * *"
+    # حداقل فاصله رایگان GitHub Actions: هر ۵ دقیقه
+    # (برای کانال عمومی دیگران webhook لحظه‌ای ممکن نیست)
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:

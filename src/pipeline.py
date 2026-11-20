@@ -63,7 +63,12 @@ def run_once(
             continue
 
         posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
-        new_posts = [p for p in posts if not store.seen(p.source_id, p.post_id)]
+        # Newest first so fresh news is checked before older backlog
+        new_posts = sorted(
+            (p for p in posts if not store.seen(p.source_id, p.post_id)),
+            key=lambda p: p.post_id,
+            reverse=True,
+        )
         logger.info(
             "Source @%s: %s posts fetched, %s new",
             source.handle,
