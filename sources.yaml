@@ -1,0 +1,15 @@
+# منابع خبری — برای اضافه کردن منبع جدید یک آیتم جدید بنویس.
+# نوع telegram_web فقط کانال‌های عمومی با پیش‌نمایش t.me/s/ را می‌خواند (کاملاً رایگان، بدون API).
+
+sources:
+  - id: militarytodayir
+    type: telegram_web
+    handle: MILITARYTODAYIR
+    enabled: true
+    note: "کانال اصلی نظامی"
+
+  # مثال منبع دوم:
+  # - id: another_channel
+  #   type: telegram_web
+  #   handle: SomePublicChannel
+  #   enabled: true

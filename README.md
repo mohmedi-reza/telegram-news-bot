@@ -1,0 +1,139 @@
+# بات راستی‌آزمایی خبر تلگرام (کاملاً رایگان)
+
+خبرهای کانال‌های عمومی مثل `@MILITARYTODAYIR` را می‌خواند، با جستجوی وب شواهد جمع می‌کند، با AI رایگان تحلیل/راستی‌آزمایی می‌کند، و فقط خبرهای با اطمینان کافی را در کانال مقصد منتشر می‌کند.
+
+## استک رایگان (نتیجه تحقیق)
+
+| بخش | انتخاب رایگان | جایگزین |
+|---|---|---|
+| خواندن کانال عمومی | اسکرپ `t.me/s/USERNAME` (بدون API و بدون شماره) | Telethon (نیاز به اکانت) / APIهای پولی |
+| جستجوی شواهد | `ddgs` + Google News RSS | Tavily (۱۰۰۰/ماه) / Serper (۲۵۰۰ یک‌بار) |
+| هوش مصنوعی | **Groq** (پیشنهاد اول) | Gemini Free / OpenRouter `:free` |
+| انتشار | Bot API رسمی تلگرام | — |
+| اجرا زمان‌بندی‌شده | GitHub Actions cron | اجرای لوکال `loop` / Oracle Always Free VM |
+
+### نکته مهم درباره Bot API
+بات معمولی **نمی‌تواند** تاریخچه کانال دیگران را بخواند مگر ادمین باشد. برای کانال عمومیِ دیگران، خواندن از پیش‌نمایش وب (`t.me/s/...`) بهترین مسیر کاملاً رایگان است. `@MILITARYTODAYIR` این پیش‌نمایش را دارد.
+
+### محدودیت واقعیت‌سنجی
+هیچ AI رایگانی «حقیقت مطلق» جنگ/نظامی را تضمین نمی‌کند. بات بر اساس شواهد وب حکم می‌دهد و اگر مدرک کم باشد، خبر را منتشر نمی‌کند.
+
+## راه‌اندازی سریع
+
+### ۱) وابستگی‌ها
+```bash
+cd telegram-news-bot
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+### ۲) کلیدها (همه رایگان)
+
+1. **ربات تلگرام:** [@BotFather](https://t.me/BotFather) → `/newbot` → توکن را در `TELEGRAM_BOT_TOKEN` بگذار.
+2. **کانال مقصد:** کانال بساز، بات را **ادمین** کن (اجازه Post)، سپس `@channel` یا آیدی `-100...` را در `DEST_CHANNEL` بگذار.
+3. **AI (حداقل یکی):**
+   - Groq: [console.groq.com](https://console.groq.com) → `GROQ_API_KEY`
+   - یا Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → `GEMINI_API_KEY`
+   - یا OpenRouter مدل‌های `:free`: [openrouter.ai](https://openrouter.ai) → `OPENROUTER_API_KEY`
+
+### ۳) اولین اجرا (مهم)
+برای اینکه همه اخبار قدیمی یک‌دفعه منتشر نشوند:
+```bash
+python -m src.main bootstrap
+```
+
+سپس تست خشک:
+```bash
+python -m src.main once --dry-run --limit 2
+```
+
+اجرای واقعی:
+```bash
+python -m src.main once --limit 3
+```
+
+حلقه مداوم روی سیستم خودت:
+```bash
+python -m src.main loop
+```
+
+## افزودن منبع جدید
+
+### از فایل
+`sources.yaml`:
+```yaml
+sources:
+  - id: militarytodayir
+    type: telegram_web
+    handle: MILITARYTODAYIR
+    enabled: true
+
+  - id: another
+    type: telegram_web
+    handle: SomePublicChannel
+    enabled: true
+```
+
+### از CLI
+```bash
+python -m src.main add-source SomePublicChannel
+python -m src.main list-sources
+```
+
+### از ربات ادمین
+`ADMIN_CHAT_ID` را در `.env` بگذار، بعد:
+```bash
+python -m src.main admin-bot
+```
+دستورات:
+- `/addsource @channel`
+- `/sources`
+- `/run`
+- `/bootstrap`
+
+## اجرای رایگان روی GitHub Actions
+
+1. ریپو را بساز و پوش کن.
+2. در Settings → Secrets این‌ها را اضافه کن:
+   - `TELEGRAM_BOT_TOKEN`
+   - `DEST_CHANNEL`
+   - `GROQ_API_KEY` (یا Gemini/OpenRouter)
+   - اختیاری: `ADMIN_CHAT_ID`
+3. Workflow فایل `.github/workflows/poll.yml` هر ۱۰ دقیقه یک‌بار اجرا می‌شود.
+4. برای جلوگیری از خاموش شدن cron در ریپوی عمومی بعد از ۶۰ روز بی‌فعالیتی، ماهی یک کامیت کوچک بزن یا دستی `workflow_dispatch` کن.
+
+## جریان کار
+
+```
+sources.yaml
+    ↓
+خواندن t.me/s/channel
+    ↓
+فیلتر پست‌های جدید (data/state.json)
+    ↓
+جستجوی شواهد (ddgs + Google News RSS)
+    ↓
+تحلیل AI (Groq → Gemini → OpenRouter)
+    ↓
+اگر label ∈ {verified, likely_true} و confidence ≥ MIN_CONFIDENCE
+    ↓
+انتشار در کانال مقصد
+```
+
+## دستورات CLI
+
+| دستور | کار |
+|---|---|
+| `once` | یک دور بررسی |
+| `loop` | حلقه مداوم |
+| `bootstrap` | علامت‌زدن اخبار فعلی بدون تحلیل |
+| `add-source` | افزودن کانال |
+| `list-sources` | لیست منابع |
+| `admin-bot` | مدیریت از تلگرام |
+
+## هزینه‌ها
+
+اگر فقط از مسیرهای پیشنهادی استفاده کنی: **۰ تومان**.  
+کارت بانکی برای Groq/Gemini/OpenRouter روی پلن رایگان لازم نیست (برای ارتقا شاید بخواهند، ولی برای شروع رایگان کافی است).

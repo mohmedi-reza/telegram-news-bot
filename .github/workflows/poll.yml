@@ -1,0 +1,82 @@
+name: Poll news sources
+
+on:
+  schedule:
+    # هر ۱۰ دقیقه (UTC) — رایگان روی GitHub Actions
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      # برای آپلود/دانلود آرتیفکت state
+      # (در GitHub Actions پیش‌فرض کافی است)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download previous state
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: news-state
+          path: data
+          search_artifacts: true
+          workflow: poll.yml
+          workflow_conclusion: success
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Ensure state file
+        run: |
+          mkdir -p data
+          if [ ! -f data/state.json ]; then
+            echo '{"processed":{}}' > data/state.json
+          fi
+
+      - name: Bootstrap on first run
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          DEST_CHANNEL: ${{ secrets.DEST_CHANNEL }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: |
+          NEED_BOOTSTRAP=$(python -c "import json; from pathlib import Path; p=Path('data/state.json'); d=json.loads(p.read_text()) if p.exists() else {}; print(0 if (d.get('processed') or {}) else 1)")
+          echo "need_bootstrap=$NEED_BOOTSTRAP"
+          if [ "$NEED_BOOTSTRAP" = "1" ]; then
+            echo "Empty state — marking current posts as seen (no publish flood)"
+            python -m src.main bootstrap
+          fi
+
+      - name: Run once
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          DEST_CHANNEL: ${{ secrets.DEST_CHANNEL }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          MIN_CONFIDENCE: ${{ vars.MIN_CONFIDENCE }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
+        run: python -m src.main once --pages 1 --limit 8
+
+      - name: Upload state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: news-state
+          path: data/state.json
+          retention-days: 30
+          overwrite: true
