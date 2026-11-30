@@ -203,9 +203,36 @@ _BRAND_SCRUB = (
 )
 
 
+def _purge_intake_html(text: str, result: AnalysisResult | None = None) -> str:
+    """
+    Last-line defense before Telegram send:
+    drop 📌 / @handles / t.me intake links even if older formatters sneak in.
+    """
+    out = text or ""
+    out = out.replace("📌", "").replace("📍", "").replace("🔗", "")
+    handles = list(_ALWAYS_SCRUB_HANDLES)
+    if result is not None:
+        handles = _source_handles(result)
+    for h in handles:
+        # Whole HTML anchors pointing at the intake channel
+        out = re.sub(
+            rf'(?is)<a\b[^>]*href=["\'][^"\']*t\.me/{re.escape(h)}[^"\']*["\'][^>]*>.*?</a>',
+            "",
+            out,
+        )
+        out = re.sub(rf"(?i)https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", out)
+        out = re.sub(rf"(?i)t\.me/{re.escape(h)}(?:/\d+)?/?", "", out)
+        out = re.sub(rf"(?i)@{re.escape(h)}\b", "", out)
+        out = re.sub(rf"(?i)\b{re.escape(h)}\b", "", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
 def scrub_ingest_source(text: str, result: AnalysisResult) -> str:
     """Remove ingest-channel @handles / t.me links / Military Today branding."""
     out = text or ""
+    out = out.replace("📌", "").replace("📍", "").replace("🔗", "")
     for h in _source_handles(result):
         out = re.sub(rf"https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", out, flags=re.I)
         out = re.sub(rf"t\.me/{re.escape(h)}(?:/\d+)?/?", "", out, flags=re.I)
@@ -793,34 +820,41 @@ class TelegramClient:
         3) Trust News analysis as reply
         """
         # Bold scrubbed news (no emoji / intake branding). No Open App under news posts.
-        news_html = format_news_html(result) or f"<b>{_esc(BRAND)}</b>"
-        analysis = format_trustnews_reply(result)
-        # Safety: never publish intake branding (log only — do not abort channel)
-        for blob_name, blob in (("news", news_html), ("analysis", analysis)):
-            low = blob.lower()
-            leak = any(
-                marker in low
-                for marker in (
+        news_html = _purge_intake_html(
+            format_news_html(result) or f"<b>{_esc(BRAND)}</b>", result
+        )
+        analysis = _purge_intake_html(format_trustnews_reply(result), result)
+
+        def _still_leaks(blob: str) -> bool:
+            low = (blob or "").lower()
+            if "📌" in blob or "📍" in blob:
+                return True
+            if any(
+                m in low
+                for m in (
                     "militarytodayir",
                     "military today",
                     "t.me/militarytodayir",
                     "میلیتاری تودی",
                 )
-            ) or any(f"@{h}" in low for h in _source_handles(result))
-            if leak:
-                logger.warning("scrub miss in %s — forcing rescrub", blob_name)
-                if blob_name == "news":
-                    news_html = format_news_html(result) or f"<b>{_esc(BRAND)}</b>"
-                else:
-                    analysis = format_trustnews_reply(result)
-                    for h in _source_handles(result):
-                        analysis = re.sub(
-                            rf"(?i)https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
-                        )
-                        analysis = re.sub(
-                            rf"(?i)t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
-                        )
-                        analysis = re.sub(rf"(?i)@{re.escape(h)}\b", "", analysis)
+            ):
+                return True
+            return any(f"@{h}" in low for h in _source_handles(result))
+
+        # Hard refuse: never send intake branding to the channel.
+        if _still_leaks(news_html):
+            logger.error("news still cites intake after purge — publishing brand-only fallback")
+            news_html = f"<b>{_esc(BRAND)}</b>"
+        if _still_leaks(analysis):
+            logger.error("analysis still cites intake after purge — stripping again")
+            analysis = _purge_intake_html(analysis, result)
+            if _still_leaks(analysis):
+                analysis = (
+                    f"<b>{_esc(BRAND)}</b>\n"
+                    f"<b>تحلیل</b>\n"
+                    f"{_score_line(result.verdict)}\n\n"
+                    f"{_esc(_typography_plain(result.verdict.verdict_fa or result.verdict.summary_fa))}"
+                )
 
         main_resp: dict
         anchor_id: int | None = None

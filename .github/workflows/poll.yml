@@ -96,6 +96,33 @@ jobs:
           s = Settings()
           print(f"dest={s.dest_channel!r} groq={len(s.groq_key_list)} notify_skips={s.notify_admin_skips}")
           PY
+          # Guard: never ship the old 📌 @source footer formatter
+          if grep -n "📌" src/telegram/publisher.py; then
+            echo "publisher still contains pin emoji — abort"
+            exit 1
+          fi
+          python - <<'PY'
+          from src.models import AnalysisResult, NewsPost, Verdict
+          from src.telegram.publisher import format_news_html, format_trustnews_reply
+          post = NewsPost(
+              source_id="militarytodayir",
+              source_handle="MILITARYTODAYIR",
+              post_id=1,
+              text="تست خبر\n📌 @MILITARYTODAYIR",
+              url="https://t.me/MILITARYTODAYIR/1",
+          )
+          v = Verdict(
+              label="unverified", score=10, confidence=10,
+              verdict_fa="تست", summary_fa="تست", rewritten_fa="تست",
+          )
+          r = AnalysisResult(post=post, evidence=[], verdict=v, model_used="ci", should_publish=True)
+          news = format_news_html(r)
+          analysis = format_trustnews_reply(r)
+          blob = (news + "\n" + analysis).lower()
+          assert "militarytodayir" not in blob, blob
+          assert "📌" not in news and "📌" not in analysis
+          print("scrub_guard_ok", news[:80])
+          PY
           python -m src.main ingest --pages 1
           python -m src.main queue --limit 20
           # Failures stay in queue as failed/deferred; reopen each cycle
