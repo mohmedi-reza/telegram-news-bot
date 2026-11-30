@@ -7,27 +7,30 @@ from urllib.parse import urlparse
 import httpx
 
 from src.config import Settings
-from src.models import AnalysisResult, EvidenceItem
+from src.models import AnalysisResult, EvidenceItem, Verdict
 
 logger = logging.getLogger(__name__)
 
+BRAND = "Trust News"
+
 LABEL_FA = {
-    "verified": "✅ تأییدشده",
-    "likely_true": "🟢 احتمالاً درست",
-    "unverified": "🟡 تأییدنشده",
-    "likely_false": "🟠 احتمالاً نادرست",
-    "false": "❌ نادرست",
-    "opinion": "💬 نظر / تحلیل",
+    "verified": "تأییدشده",
+    "likely_true": "احتمالاً درست",
+    "unverified": "تأییدنشده",
+    "likely_false": "احتمالاً نادرست",
+    "false": "نادرست",
+    "opinion": "نظر / تحلیل",
 }
 
+LABEL_ICON = {
+    "verified": "🟢",
+    "likely_true": "🟢",
+    "unverified": "🟡",
+    "likely_false": "🟠",
+    "false": "🔴",
+    "opinion": "⚪",
+}
 
-def _score_line(v) -> str:
-    score = getattr(v, "score", None)
-    if score is None:
-        score = v.confidence
-    return f"اسکور حقیقت <b>{int(score)}/100</b>  ·  اطمینان <b>{v.confidence}%</b>"
-
-# Telegram caption limit is 1024; message limit 4096
 CAPTION_LIMIT = 1020
 MESSAGE_LIMIT = 3900
 
@@ -45,7 +48,6 @@ def _host(url: str) -> str:
 
 
 def _safe_href(url: str) -> str:
-    """Escape URL for Telegram HTML href (also percent-encode non-ASCII path)."""
     from urllib.parse import quote, urlsplit, urlunsplit
 
     try:
@@ -60,6 +62,65 @@ def _safe_href(url: str) -> str:
 
 def _a(url: str, title: str) -> str:
     return f'<a href="{_safe_href(url)}">{_esc(title)}</a>'
+
+
+def _truth_score(v: Verdict) -> int:
+    score = getattr(v, "score", None)
+    if score is None or int(score) <= 0:
+        return int(v.confidence or 0)
+    return int(score)
+
+
+def _score_badge(v: Verdict) -> str:
+    """Eye-catching score tag — only for the main news post."""
+    score = _truth_score(v)
+    icon = LABEL_ICON.get(v.label, "🟡")
+    label = LABEL_FA.get(v.label, v.label)
+    # Visual meter (10 blocks)
+    filled = max(0, min(10, round(score / 10)))
+    meter = "█" * filled + "░" * (10 - filled)
+    return (
+        f"<blockquote>"
+        f"<b>◈ TrustScore</b>   <b>{score}</b><i>/100</i>\n"
+        f"<code>{meter}</code>\n"
+        f"{icon} <b>{_esc(label)}</b>"
+        f"</blockquote>"
+    )
+
+
+def _paragraphs(text: str) -> list[str]:
+    """Split long prose into short readable paragraphs for Telegram."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    # Prefer existing newlines; otherwise soft-wrap by sentences
+    if "\n" in text:
+        parts = [p.strip() for p in text.split("\n") if p.strip()]
+        return parts
+    chunks: list[str] = []
+    buf = ""
+    for sentence in __import__("re").split(r"(?<=[.!?؟])\s+", text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if not buf:
+            buf = sentence
+        elif len(buf) + 1 + len(sentence) <= 180:
+            buf = f"{buf} {sentence}"
+        else:
+            chunks.append(buf)
+            buf = sentence
+    if buf:
+        chunks.append(buf)
+    return chunks
+
+
+def _section(title: str, body_lines: list[str]) -> list[str]:
+    if not body_lines:
+        return []
+    out = ["", f"<b>{_esc(title)}</b>"]
+    out.extend(body_lines)
+    return out
 
 
 def _evidence_links(result: AnalysisResult, *, limit: int = 5) -> list[EvidenceItem]:
@@ -78,126 +139,146 @@ def _evidence_links(result: AnalysisResult, *, limit: int = 5) -> list[EvidenceI
     return ordered[:limit]
 
 
-def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
-    """Full fact-check style post (ChatGPT-depth), for sendMessage follow-up."""
+def format_main_caption(result: AnalysisResult) -> str:
+    """Main news post: beautiful score badge + short story. No deep analysis here."""
     v = result.verdict
-    label = LABEL_FA.get(v.label, v.label)
+    source = result.post.source_handle.lstrip("@")
+    badge = _score_badge(v)
+
+    body = (v.rewritten_fa or v.summary_fa or "").strip()
+    if not body:
+        body = (v.verdict_fa or "").strip()
+
+    lines = [badge, ""]
+    for para in _paragraphs(body)[:4]:
+        lines.append(_esc(para))
+        lines.append("")
+
+    evidence = _evidence_links(result, limit=2)
+    if evidence:
+        lines.append("<b>منابع</b>")
+        for i, e in enumerate(evidence, 1):
+            title = (e.title or _host(e.url)).strip()
+            if len(title) > 42:
+                title = title[:39] + "…"
+            lines.append(f"{i}. {_a(e.url, title)}")
+        lines.append("")
+
+    lines.append(f"📌 {_a(result.post.url, '@' + source)}")
+    caption = "\n".join(lines).strip()
+    if len(caption) <= CAPTION_LIMIT:
+        return caption
+
+    # Shrink body if over limit (never cut badge HTML mid-tag)
+    for max_body in (320, 220, 140, 80):
+        lines = [badge, ""]
+        trimmed = body if len(body) <= max_body else body[: max_body - 1] + "…"
+        lines.append(_esc(trimmed))
+        lines.append("")
+        lines.append(f"📌 {_a(result.post.url, '@' + source)}")
+        caption = "\n".join(lines).strip()
+        if len(caption) <= CAPTION_LIMIT:
+            return caption
+    return f"{badge}\n\n📌 {_a(result.post.url, '@' + source)}"
+
+
+def format_trustnews_reply(result: AnalysisResult) -> str:
+    """
+    Trust News analysis as a REPLY to the main post.
+    No score title — score lives only on the main news card.
+    """
+    v = result.verdict
     source = result.post.source_handle.lstrip("@")
 
     lines = [
-        f"<b>{_esc(label)}</b>",
-        _score_line(v),
-        "",
-        "<b>حکم</b>",
-        _esc(v.verdict_fa or v.summary_fa).strip(),
+        f"<b>🛡 تحلیل {BRAND}</b>",
+        "<i>راستی‌آزمایی مستقل بر اساس منابع چندزبانه</i>",
     ]
 
-    if v.summary_fa and v.summary_fa.strip() not in {(v.verdict_fa or "").strip(), (v.rewritten_fa or "").strip()}:
-        lines += ["", "<b>ادعا</b>", _esc(v.summary_fa).strip()]
+    # Ruling — prose, not a score headline
+    ruling = (v.verdict_fa or v.summary_fa or "").strip()
+    if ruling:
+        lines += _section("حکم", [_esc(p) for p in _paragraphs(ruling)[:3]])
 
-    if v.correct_points_fa and not compact:
-        lines += ["", "<b>نکات درست</b>"]
-        for p in v.correct_points_fa[:5]:
-            lines.append(f"✓ {_esc(p)}")
+    if v.correct_points_fa:
+        lines += _section(
+            "نکات درست",
+            [f"✓  {_esc(p)}" for p in v.correct_points_fa[:5]],
+        )
 
-    if v.incorrect_points_fa and not compact:
-        lines += ["", "<b>نکات نادرست / گمراه‌کننده</b>"]
-        for p in v.incorrect_points_fa[:5]:
-            lines.append(f"✗ {_esc(p)}")
+    if v.incorrect_points_fa:
+        lines += _section(
+            "نکات نادرست / گمراه‌کننده",
+            [f"✗  {_esc(p)}" for p in v.incorrect_points_fa[:5]],
+        )
 
-    if v.unverified_points_fa and not compact:
-        lines += ["", "<b>هنوز تأییدنشده</b>"]
-        for p in v.unverified_points_fa[:4]:
-            lines.append(f"? {_esc(p)}")
+    if v.unverified_points_fa:
+        lines += _section(
+            "هنوز تأییدنشده",
+            [f"•  {_esc(p)}" for p in v.unverified_points_fa[:4]],
+        )
 
-    if v.context_fa and not compact:
-        lines += ["", "<b>چه اتفاقی افتاد؟</b>", _esc(v.context_fa).strip()]
+    if v.context_fa:
+        ctx_paras = [_esc(p) for p in _paragraphs(v.context_fa)[:5]]
+        lines += _section("چه اتفاقی افتاد؟", ctx_paras)
 
-    if v.quotes_fa and not compact:
-        lines += ["", "<b>نقل‌قول‌ها</b>"]
-        for q in v.quotes_fa[:4]:
-            lines.append(f"«{_esc(q)}»")
+    if v.quotes_fa:
+        q_lines = [f"<i>«{_esc(q)}»</i>" for q in v.quotes_fa[:4]]
+        lines += _section("نقل‌قول‌ها", q_lines)
 
-    if v.source_notes_fa and not compact:
-        lines += ["", "<b>منابع بررسی‌شده</b>"]
-        for note in v.source_notes_fa[:5]:
-            lines.append(f"• {_esc(note)}")
+    if v.source_notes_fa:
+        lines += _section(
+            "منابع بررسی‌شده",
+            [f"•  {_esc(n)}" for n in v.source_notes_fa[:5]],
+        )
 
     if v.caveats_fa:
-        lines += ["", "<b>نکات مهم</b>"]
-        for c in v.caveats_fa[:3]:
-            lines.append(f"• {_esc(c)}")
+        lines += _section(
+            "نکات مهم",
+            [f"•  {_esc(c)}" for c in v.caveats_fa[:3]],
+        )
 
     evidence = _evidence_links(result, limit=5)
-    if evidence and not compact:
-        lines += ["", "<b>لینک منابع</b>"]
+    if evidence:
+        link_lines = []
         for i, e in enumerate(evidence, 1):
             title = (e.title or _host(e.url)).strip()
-            if len(title) > 60:
-                title = title[:57] + "…"
-            lines.append(f"{i}. {_a(e.url, title)}")
+            if len(title) > 58:
+                title = title[:55] + "…"
+            link_lines.append(f"{i}. {_a(e.url, title)}")
+        lines += _section("لینک منابع", link_lines)
 
     lines += [
         "",
-        f"📌 منبع ادعا: {_a(result.post.url, '@' + source)}",
+        f"<i>{_esc(BRAND)}</i>  ·  {_a(result.post.url, '@' + source)}",
     ]
     text = "\n".join(lines).strip()
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
 
+# Back-compat aliases used elsewhere
 def format_photo_caption(result: AnalysisResult) -> str:
-    """Short caption that always fits Telegram's 1024 limit (never mid-tag)."""
-    v = result.verdict
-    label = LABEL_FA.get(v.label, v.label)
-    source = result.post.source_handle.lstrip("@")
-    footer = f"\n\n📌 {_a(result.post.url, '@' + source)}"
-    score = getattr(v, "score", None) or v.confidence
-    header = f"<b>{_esc(label)}</b>  ·  اسکور {int(score)}/100\n\n"
+    return format_main_caption(result)
 
-    def build(body: str, evidence_n: int) -> str:
-        parts = [header.rstrip("\n"), "", _esc(body)]
-        evidence = _evidence_links(result, limit=evidence_n)
-        if evidence:
-            parts += ["", "<b>منابع</b>"]
-            for i, e in enumerate(evidence, 1):
-                title = (e.title or _host(e.url)).strip()
-                if len(title) > 40:
-                    title = title[:37] + "…"
-                parts.append(f"{i}. {_a(e.url, title)}")
-        return "\n".join(parts) + footer
 
-    body = (v.verdict_fa or "").strip()
-    if v.rewritten_fa and v.rewritten_fa.strip() not in body:
-        body = (body + "\n\n" + v.rewritten_fa.strip()).strip() if body else v.rewritten_fa.strip()
-    if not body:
-        body = v.summary_fa.strip()
-
-    for max_body, ev_n in ((420, 3), (300, 2), (200, 1), (140, 0)):
-        trimmed = body if len(body) <= max_body else body[: max_body - 1] + "…"
-        caption = build(trimmed, ev_n)
-        if len(caption) <= CAPTION_LIMIT:
-            return caption
-    return (header + footer.strip()).strip()[:CAPTION_LIMIT]
+def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
+    return format_trustnews_reply(result)
 
 
 def format_admin_html(result: AnalysisResult) -> str:
+    """Compact admin note — no fancy score card (score belongs on main post)."""
     v = result.verdict
-    label = LABEL_FA.get(v.label, v.label)
-    evidence = _evidence_links(result, limit=3)
-    score = getattr(v, "score", None) or v.confidence
     lines = [
-        f"<b>رد شد</b> — {_esc(label)} · اسکور {int(score)}/100",
+        f"<b>{BRAND}</b> — منتشر نشد",
         "",
         _esc(v.verdict_fa or v.summary_fa),
+        "",
+        _a(result.post.url, "مشاهده پست اصلی"),
     ]
-    if v.caveats_fa:
-        lines += ["", _esc(v.caveats_fa[0])]
-    lines += ["", _a(result.post.url, "مشاهده پست اصلی")]
-    if evidence:
-        lines += ["", "<b>منابع پیدا شده</b>"]
-        for e in evidence:
-            title = (e.title or _host(e.url))[:60]
-            lines.append(f"• {_a(e.url, title)}")
+    if v.incorrect_points_fa:
+        lines += ["", f"✗ {_esc(v.incorrect_points_fa[0])}"]
+    elif v.unverified_points_fa:
+        lines += ["", f"• {_esc(v.unverified_points_fa[0])}"]
     return "\n".join(lines)
 
 
@@ -224,6 +305,7 @@ class TelegramClient:
         *,
         parse_mode: str | None = "HTML",
         disable_preview: bool = True,
+        reply_to_message_id: int | None = None,
     ) -> dict:
         body: dict = {
             "chat_id": chat_id,
@@ -232,6 +314,9 @@ class TelegramClient:
         }
         if parse_mode:
             body["parse_mode"] = parse_mode
+        if reply_to_message_id:
+            body["reply_to_message_id"] = reply_to_message_id
+            body["allow_sending_without_reply"] = True
         return self._request("sendMessage", data=body)
 
     def send_photo_url(
@@ -241,8 +326,8 @@ class TelegramClient:
         caption: str,
         *,
         parse_mode: str | None = "HTML",
+        reply_to_message_id: int | None = None,
     ) -> dict:
-        """Download image in-process, then upload — no browser dependency."""
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -259,33 +344,52 @@ class TelegramClient:
             elif "webp" in content_type:
                 ext = "webp"
 
-        data = {
+        data: dict = {
             "chat_id": chat_id,
             "caption": caption[:CAPTION_LIMIT],
         }
         if parse_mode:
             data["parse_mode"] = parse_mode
+        if reply_to_message_id:
+            data["reply_to_message_id"] = str(reply_to_message_id)
+            data["allow_sending_without_reply"] = "true"
         files = {"photo": (f"news.{ext}", img.content, content_type)}
         return self._request("sendPhoto", data=data, files=files)
 
-    def publish_verdict(self, result: AnalysisResult) -> dict:
-        full_html = format_post_html(result, compact=False)
+    def _message_id(self, resp: dict) -> int | None:
+        try:
+            return int(resp["result"]["message_id"])
+        except Exception:
+            return None
 
+    def publish_verdict(self, result: AnalysisResult) -> dict:
+        """Publish main news card (with TrustScore), then Trust News analysis as reply."""
+        caption = format_main_caption(result)
+        analysis = format_trustnews_reply(result)
+        chat = self.settings.dest_channel
+
+        main_resp: dict
         if result.post.image_url:
             try:
-                caption = format_photo_caption(result)
-                photo_resp = self.send_photo_url(
-                    self.settings.dest_channel,
-                    result.post.image_url,
-                    caption,
-                )
-                # Full analysis (reasons / more sources) as follow-up text
-                self.send_message(self.settings.dest_channel, full_html, disable_preview=True)
-                return photo_resp
+                main_resp = self.send_photo_url(chat, result.post.image_url, caption)
             except Exception:
                 logger.exception("Photo publish failed; falling back to text")
+                main_resp = self.send_message(chat, caption, disable_preview=True)
+        else:
+            main_resp = self.send_message(chat, caption, disable_preview=True)
 
-        return self.send_message(self.settings.dest_channel, full_html, disable_preview=True)
+        mid = self._message_id(main_resp)
+        try:
+            self.send_message(
+                chat,
+                analysis,
+                disable_preview=True,
+                reply_to_message_id=mid,
+            )
+        except Exception:
+            logger.exception("Trust News reply failed; sending as standalone")
+            self.send_message(chat, analysis, disable_preview=True)
+        return main_resp
 
     def notify_admin(self, text: str) -> None:
         if not self.settings.admin_chat_id:
@@ -296,19 +400,18 @@ class TelegramClient:
             pass
 
     def notify_admin_result(self, result: AnalysisResult) -> None:
+        """Rejected items: one short admin note (no score card spam)."""
         if not self.settings.admin_chat_id:
             return
+        # If admin chat is the same as dest, avoid a second ugly "رد شد" post —
+        # the product surface for scores is publish_verdict only.
+        if self.settings.admin_chat_id == self.settings.dest_channel:
+            return
         try:
-            html_text = format_admin_html(result)
-            if result.post.image_url:
-                try:
-                    caption = format_photo_caption(result)
-                    # For rejects, prefer admin summary caption
-                    short = html_text if len(html_text) <= CAPTION_LIMIT else caption
-                    self.send_photo_url(self.settings.admin_chat_id, result.post.image_url, short)
-                    return
-                except Exception:
-                    logger.exception("Admin photo notify failed")
-            self.send_message(self.settings.admin_chat_id, html_text, disable_preview=True)
+            self.send_message(
+                self.settings.admin_chat_id,
+                format_admin_html(result),
+                disable_preview=True,
+            )
         except Exception:
             pass
