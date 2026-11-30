@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCES_PATH = ROOT / "sources.yaml"
 STATE_PATH = ROOT / "data" / "state.json"
 QUEUE_PATH = ROOT / "data" / "queue.json"
+SUBSCRIBERS_PATH = ROOT / "data" / "subscribers.json"
+ARCHIVE_PATH = ROOT / "data" / "archive.json"
 
 
 def _merged_env() -> dict[str, str]:

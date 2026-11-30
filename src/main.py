@@ -111,118 +111,12 @@ def cmd_list_sources(_: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_admin_bot(_: argparse.Namespace) -> int:
-    settings = Settings()
-    if not settings.telegram_bot_token:
-        raise SystemExit("TELEGRAM_BOT_TOKEN لازم است.")
-    tg = TelegramClient(settings)
-    offset = 0
-    logger.info("Admin bot listening for commands...")
-    print("Commands: /addsource /sources /run /ingest /resolve /queue /bootstrap")
+def cmd_bot(_: argparse.Namespace) -> int:
+    """User-facing bot: /start welcome + preference buttons + admin commands."""
+    from src.bot import TrustNewsBot
 
-    while True:
-        with __import__("httpx").Client(timeout=40.0) as client:
-            resp = client.get(
-                f"{tg.base}/getUpdates",
-                params={"timeout": 25, "offset": offset},
-            )
-            data = resp.json()
-        if not data.get("ok"):
-            time.sleep(2)
-            continue
-
-        for update in data.get("result", []):
-            offset = update["update_id"] + 1
-            message = update.get("message") or update.get("channel_post")
-            if not message:
-                continue
-            chat_id = str(message["chat"]["id"])
-            text = (message.get("text") or "").strip()
-            if settings.admin_chat_id and chat_id != str(settings.admin_chat_id):
-                continue
-            if not text.startswith("/"):
-                continue
-
-            try:
-                reply = _handle_admin_command(text, settings)
-            except Exception as exc:  # noqa: BLE001
-                reply = f"خطا: {exc}"
-            tg.send_message(chat_id, reply)
-        time.sleep(0.3)
-
-
-def _handle_admin_command(text: str, settings: Settings) -> str:
-    parts = text.split()
-    cmd = parts[0].split("@")[0].lower()
-
-    if cmd == "/addsource":
-        if len(parts) < 2:
-            return "مثال: /addsource MILITARYTODAYIR"
-        item = add_telegram_source(parts[1])
-        return f"منبع اضافه شد: @{item.handle} (id={item.id})"
-
-    if cmd == "/sources":
-        lines = []
-        for s in load_sources():
-            flag = "✅" if s.enabled else "⏸"
-            lines.append(f"{flag} {s.id} — @{s.handle}")
-        return "منابع:\n" + ("\n".join(lines) if lines else "خالی")
-
-    if cmd == "/ingest":
-        n = ingest_new_posts(settings, pages=1)
-        q = QueueStore().stats()
-        return f"صف: +{n} جدید | pending={q['pending']} failed={q['failed']}"
-
-    if cmd == "/resolve":
-        QueueStore().reopen_failed()
-        results = resolve_queue(settings, limit=5, dry_run=False)
-        q = QueueStore().stats()
-        if not results:
-            return f"چیزی resolve نشد. pending={q['pending']} failed={q['failed']}"
-        lines = [
-            f"{r.verdict.label} {r.verdict.score} — {r.post.url}"
-            for r in results
-        ]
-        return "Resolve:\n" + "\n".join(lines) + f"\n\npending={q['pending']} failed={q['failed']}"
-
-    if cmd == "/queue":
-        q = QueueStore()
-        stats = q.stats()
-        head = (
-            f"صف: pending={stats['pending']} failed={stats['failed']} "
-            f"done={stats['done']}"
-        )
-        lines = q.summary_lines(limit=10)
-        return head + ("\n" + "\n".join(lines) if lines else "\n(خالی)")
-
-    if cmd == "/run":
-        results = run_once(settings, pages=1, dry_run=False, limit=5)
-        q = QueueStore().stats()
-        if not results:
-            return f"خبر جدیدی resolve نشد. pending={q['pending']} failed={q['failed']}"
-        lines = [
-            f"{r.verdict.label} {r.verdict.score} — {r.post.url}"
-            for r in results
-        ]
-        return "نتیجه:\n" + "\n".join(lines)
-
-    if cmd == "/bootstrap":
-        n = bootstrap_seen(pages=2)
-        return f"{n} پست فعلی به‌عنوان دیده‌شده علامت خورد."
-
-    if cmd == "/help":
-        return (
-            "دستورات:\n"
-            "/addsource @channel\n"
-            "/sources\n"
-            "/ingest — فقط صف‌کردن خبر جدید\n"
-            "/resolve — پردازش صف با توکن فعلی\n"
-            "/queue — وضعیت صف\n"
-            "/run — ingest + resolve\n"
-            "/bootstrap"
-        )
-
-    return "دستور ناشناخته. /help را بزن."
+    TrustNewsBot(Settings()).run_polling()
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -271,8 +165,11 @@ def build_parser() -> argparse.ArgumentParser:
     lst = sub.add_parser("list-sources", help="لیست منابع")
     lst.set_defaults(func=cmd_list_sources)
 
-    admin = sub.add_parser("admin-bot", help="ربات ادمین برای مدیریت منابع و صف")
-    admin.set_defaults(func=cmd_admin_bot)
+    bot = sub.add_parser("bot", help="ربات تلگرام: /start خوش‌آمد + انتخاب خبر جدید/قبلی")
+    bot.set_defaults(func=cmd_bot)
+
+    admin = sub.add_parser("admin-bot", help="alias برای bot")
+    admin.set_defaults(func=cmd_bot)
 
     return parser
 

@@ -271,6 +271,7 @@ class TelegramClient:
         parse_mode: str | None = "HTML",
         disable_preview: bool = True,
         reply_to_message_id: int | None = None,
+        reply_markup: dict | None = None,
     ) -> dict:
         body: dict = {
             "chat_id": chat_id,
@@ -282,6 +283,8 @@ class TelegramClient:
         if reply_to_message_id:
             body["reply_to_message_id"] = reply_to_message_id
             body["allow_sending_without_reply"] = True
+        if reply_markup:
+            body["reply_markup"] = reply_markup
         return self._request("sendMessage", data=body)
 
     def send_photo_url(
@@ -327,31 +330,57 @@ class TelegramClient:
         except Exception:
             return None
 
-    def publish_verdict(self, result: AnalysisResult) -> dict:
+    def _deliver_to_chat(self, chat_id: str, result: AnalysisResult) -> dict:
         caption = format_main_caption(result)
         analysis = format_trustnews_reply(result)
-        chat = self.settings.dest_channel
-
         if result.post.image_url:
             try:
-                main_resp = self.send_photo_url(chat, result.post.image_url, caption)
+                main_resp = self.send_photo_url(chat_id, result.post.image_url, caption)
             except Exception:
                 logger.exception("Photo publish failed; falling back to text")
-                main_resp = self.send_message(chat, caption, disable_preview=True)
+                main_resp = self.send_message(chat_id, caption, disable_preview=True)
         else:
-            main_resp = self.send_message(chat, caption, disable_preview=True)
+            main_resp = self.send_message(chat_id, caption, disable_preview=True)
 
         mid = self._message_id(main_resp)
         try:
             self.send_message(
-                chat,
+                chat_id,
                 analysis,
                 disable_preview=True,
                 reply_to_message_id=mid,
             )
         except Exception:
             logger.exception("Trust News reply failed; sending standalone")
-            self.send_message(chat, analysis, disable_preview=True)
+            self.send_message(chat_id, analysis, disable_preview=True)
+        return main_resp
+
+    def publish_verdict(self, result: AnalysisResult) -> dict:
+        # Archive for /start history replay
+        try:
+            from src.subscribers import ArchiveStore, SubscriberStore
+
+            ArchiveStore().add(result)
+        except Exception:
+            logger.exception("Archive save failed")
+
+        main_resp = self._deliver_to_chat(self.settings.dest_channel, result)
+
+        # Fan-out to subscribers (skip dest to avoid duplicate)
+        try:
+            from src.subscribers import SubscriberStore
+
+            dest = str(self.settings.dest_channel)
+            for chat_id in SubscriberStore().active_chat_ids():
+                if str(chat_id) == dest:
+                    continue
+                try:
+                    self._deliver_to_chat(str(chat_id), result)
+                except Exception:
+                    logger.exception("Fan-out failed for %s", chat_id)
+        except Exception:
+            logger.exception("Subscriber fan-out failed")
+
         return main_resp
 
     def notify_admin(self, text: str) -> None:

@@ -9,6 +9,8 @@ __pycache__/
 .ruff_cache/
 data/state.json
 data/queue.json
+data/subscribers.json
+data/archive.json
 data/*.db
 data/*.png
 *.session
