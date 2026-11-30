@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     # Soft-reject with thin evidence stays in queue for later retry
     max_evidence_retries: int = 3
     min_evidence_for_final: int = 3
+    # Mini App (Situation Board)
+    miniapp_url: str = ""  # public HTTPS URL of the Mini App
+    miniapp_short_name: str = "situation"  # t.me/<bot>/<short_name> after BotFather
+    miniapp_public_read: bool = True  # allow reading situation without initData
+    miniapp_ingest_url: str = ""  # Cloudflare Worker ingest endpoint
+    miniapp_ingest_secret: str = ""
 
     # Single-key fields kept for backward compatibility
     groq_api_key: str = ""

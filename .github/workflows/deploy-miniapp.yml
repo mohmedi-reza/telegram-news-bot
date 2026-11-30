@@ -1,0 +1,124 @@
+name: Deploy Situation Mini App (GitHub Pages)
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Poll news sources"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - "miniapp/**"
+      - "src/situation/**"
+      - ".github/workflows/deploy-miniapp.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-miniapp
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Download SQLite from poll artifact
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          name: news-state
+          path: data
+          search_artifacts: true
+          workflow: poll.yml
+          workflow_conclusion: success
+          if_no_artifact_found: warn
+        continue-on-error: true
+
+      - name: Build static site + situation JSON
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
+          GROQ_API_KEY_2: ${{ secrets.GROQ_API_KEY_2 }}
+          GROQ_API_KEY_3: ${{ secrets.GROQ_API_KEY_3 }}
+          GROQ_API_KEY_4: ${{ secrets.GROQ_API_KEY_4 }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+        run: |
+          mkdir -p data miniapp/public/data
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from src.situation.engine import build_situation_report
+          from src.situation.briefing import generate_daily_briefing, latest_briefing
+          from src.config import Settings
+
+          out = Path("miniapp/public/data")
+          out.mkdir(parents=True, exist_ok=True)
+          settings = Settings()
+          briefing = None
+          try:
+              briefing = generate_daily_briefing(settings, force=False)
+          except Exception as exc:
+              print("briefing skip:", exc)
+              briefing = latest_briefing()
+          light = None
+          if briefing:
+              light = {k: v for k, v in briefing.items() if k != "graph"}
+              (out / "briefing.json").write_text(
+                  json.dumps(light, ensure_ascii=False), encoding="utf-8"
+              )
+          for d in (7, 14, 30):
+              r = build_situation_report(days=d)
+              if light:
+                  r["briefing"] = {
+                      k: light[k]
+                      for k in (
+                          "id",
+                          "headline_fa",
+                          "narrative_fa",
+                          "shifts_fa",
+                          "hot_links_fa",
+                          "risk_outlook_fa",
+                          "confidence",
+                          "created_at",
+                          "model_used",
+                          "situation_snapshot",
+                      )
+                      if k in light
+                  }
+              (out / f"situation-{d}.json").write_text(
+                  json.dumps(r, ensure_ascii=False), encoding="utf-8"
+              )
+              print("wrote", d, r.get("escalation_pct"))
+          PY
+          # site root for Pages
+          rm -rf _site
+          mkdir -p _site
+          cp -R miniapp/public/* _site/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 from urllib.parse import urlparse
@@ -267,8 +268,8 @@ def format_admin_published(result: AnalysisResult) -> str:
 
 CHANNEL_DESCRIPTION = (
     "راستی‌آزمایی خبرهای نظامی توسط Trust News\n"
-    "گزارش‌های تأیید‌شده با منبع و امتیاز اطمینان\n"
-    "برای کامنت، گروه بحث کانال را در تنظیمات تلگرام وصل کنید"
+    "Situation Board: شبکهٔ عصبی تنش و تحلیل روزانه AI\n"
+    "کامنت و ری‌اکشن فعال است"
 )
 
 # Emoji reactions allowed by Telegram for bots (subset curated for news)
@@ -432,6 +433,96 @@ class TelegramClient:
             body["reply_markup"] = reply_markup
         return self._request("sendMessage", data=body)
 
+    def situation_open_url(self) -> str | None:
+        """HTTPS Mini App URL or t.me deep link for channel buttons."""
+        url = (self.settings.miniapp_url or "").strip()
+        if url:
+            return url.rstrip("/")
+        me = None
+        try:
+            me = self.get_me()
+        except Exception:
+            return None
+        username = (me or {}).get("username")
+        short = (self.settings.miniapp_short_name or "situation").strip() or "situation"
+        if username:
+            return f"https://t.me/{username}/{short}"
+        return None
+
+    def situation_keyboard(self) -> dict | None:
+        open_url = self.situation_open_url()
+        if not open_url:
+            return None
+        return {
+            "inline_keyboard": [
+                [{"text": "Neural Situation Board", "url": open_url}],
+            ]
+        }
+
+    def set_chat_menu_button(self) -> bool:
+        open_url = (self.settings.miniapp_url or "").strip()
+        if not open_url:
+            return False
+        self._request(
+            "setChatMenuButton",
+            data={
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "Situation",
+                    "web_app": {"url": open_url.rstrip("/")},
+                }
+            },
+        )
+        return True
+
+    def pin_chat_message(self, chat_id: str, message_id: int) -> bool:
+        try:
+            self._request(
+                "pinChatMessage",
+                data={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "disable_notification": True,
+                },
+            )
+            return True
+        except Exception:
+            logger.exception("pinChatMessage failed")
+            return False
+
+    def publish_situation_board_post(self) -> dict:
+        """Post + pin a channel entry point for the Mini App."""
+        kb = self.situation_keyboard()
+        open_url = self.situation_open_url() or ""
+        text = (
+            "<b>Trust News · Neural Situation</b>\n\n"
+            "گراف زندهٔ پیوند بازیگران + تطبیق سیناپسی روابط "
+            "و تحلیل هوش مصنوعی هر ۲۴ ساعت، از روی خبرهای راستی‌آزمایی‌شده.\n\n"
+            f"{_a(open_url, 'باز کردن Situation Board') if open_url else 'MINIAPP_URL را تنظیم کنید.'}"
+        )
+        resp = self.send_message(
+            self.settings.dest_channel,
+            text,
+            disable_preview=True,
+            reply_markup=kb,
+        )
+        mid = self._message_id(resp)
+        pinned = False
+        if mid is not None:
+            pinned = self.pin_chat_message(self.settings.dest_channel, mid)
+        try:
+            self.set_chat_menu_button()
+        except Exception:
+            logger.exception("setChatMenuButton failed")
+        if open_url:
+            try:
+                self.set_chat_description(
+                    CHANNEL_DESCRIPTION + f"\n{open_url}"[:255]
+                )
+            except Exception:
+                pass
+        return {"message_id": mid, "pinned": pinned, "url": open_url}
+
     def send_photo_url(
         self,
         chat_id: str,
@@ -440,6 +531,7 @@ class TelegramClient:
         *,
         parse_mode: str | None = "HTML",
         reply_to_message_id: int | None = None,
+        reply_markup: dict | None = None,
     ) -> dict:
         headers = {
             "User-Agent": (
@@ -466,6 +558,8 @@ class TelegramClient:
         if reply_to_message_id:
             data["reply_to_message_id"] = str(reply_to_message_id)
             data["allow_sending_without_reply"] = "true"
+        if reply_markup:
+            data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
         files = {"photo": (f"news.{ext}", img.content, content_type)}
         return self._request("sendPhoto", data=data, files=files)
 
@@ -484,14 +578,44 @@ class TelegramClient:
     ) -> dict:
         caption = format_main_caption(result)
         analysis = format_trustnews_reply(result)
+        # Channel posts: Situation Board URL button (web_app not allowed in channels)
+        board_kb = None
+        if str(chat_id) in {
+            str(self.settings.dest_channel),
+            str(getattr(self.settings, "_resolved_dest_id", "") or ""),
+        } or (
+            isinstance(chat_id, str)
+            and chat_id.startswith("@")
+            and chat_id.lower() == str(self.settings.dest_channel).lower()
+        ):
+            board_kb = self.situation_keyboard()
+        # Also attach when publishing to numeric channel id matching dest
+        if board_kb is None and react:
+            board_kb = self.situation_keyboard()
+
         if result.post.image_url:
             try:
-                main_resp = self.send_photo_url(chat_id, result.post.image_url, caption)
+                main_resp = self.send_photo_url(
+                    chat_id,
+                    result.post.image_url,
+                    caption,
+                    reply_markup=board_kb,
+                )
             except Exception:
                 logger.exception("Photo publish failed; falling back to text")
-                main_resp = self.send_message(chat_id, caption, disable_preview=True)
+                main_resp = self.send_message(
+                    chat_id,
+                    caption,
+                    disable_preview=True,
+                    reply_markup=board_kb,
+                )
         else:
-            main_resp = self.send_message(chat_id, caption, disable_preview=True)
+            main_resp = self.send_message(
+                chat_id,
+                caption,
+                disable_preview=True,
+                reply_markup=board_kb,
+            )
 
         mid = self._message_id(main_resp)
         try:

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Trust News — Neural Situation</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./assets/app.css" />
+</head>
+<body>
+  <div class="atmosphere" aria-hidden="true">
+    <div class="orb orb-a"></div>
+    <div class="orb orb-b"></div>
+    <div class="grid-fade"></div>
+  </div>
+
+  <main class="shell">
+    <header class="hero">
+      <div class="hero-copy">
+        <p class="brand">Trust News</p>
+        <h1>Neural Situation</h1>
+        <p class="lede" id="lede">شبکهٔ زندهٔ پیوند بازیگران از خبرهای راستی‌آزمایی‌شده</p>
+        <div class="hero-metrics">
+          <div class="metric">
+            <span class="metric-label">تنش</span>
+            <span class="metric-value" id="pct">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">سطح</span>
+            <span class="metric-value sm" id="band">…</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Match</span>
+            <span class="metric-value sm" id="matchMean">—</span>
+          </div>
+        </div>
+        <div class="window-switch" id="windows">
+          <button data-days="7" class="active">۷ روز</button>
+          <button data-days="14">۱۴ روز</button>
+          <button data-days="30">۳۰ روز</button>
+        </div>
+      </div>
+      <div class="graph-stage">
+        <canvas id="neural" width="720" height="520" aria-label="گراف عصبی روابط"></canvas>
+        <div class="graph-legend">
+          <span class="lg conflict">ستیز</span>
+          <span class="lg entangled">درهم‌تنیده</span>
+          <span class="lg coop">همگرایی</span>
+        </div>
+        <p class="graph-hint" id="graphHint">در حال ساخت سیناپس‌ها…</p>
+      </div>
+    </header>
+
+    <section class="briefing panel" id="briefingPanel">
+      <div class="panel-head">
+        <h2>تحلیل هوش مصنوعی · ۲۴ ساعت</h2>
+        <span class="chip" id="briefChip">—</span>
+      </div>
+      <h3 id="briefHeadline">در حال آماده‌سازی…</h3>
+      <p class="narrative" id="briefNarrative"></p>
+      <div class="brief-grid">
+        <div>
+          <h4>جابه‌جایی‌ها</h4>
+          <ul id="briefShifts"></ul>
+        </div>
+        <div>
+          <h4>پیوندهای داغ</h4>
+          <ul id="briefLinks"></ul>
+        </div>
+      </div>
+      <p class="risk" id="briefRisk"></p>
+    </section>
+
+    <section class="matches panel">
+      <div class="panel-head">
+        <h2>موتور تطبیق روابط</h2>
+        <span class="chip" id="synapseChip">۰ سیناپس</span>
+      </div>
+      <div class="match-list" id="matches"></div>
+    </section>
+
+    <section class="split">
+      <article class="panel">
+        <h2>بازیگران فعال</h2>
+        <div class="actors" id="actors"></div>
+      </article>
+      <article class="panel">
+        <h2>تنگه هرمز</h2>
+        <div class="hormuz" id="hormuz"></div>
+        <h2 class="sub">محرک‌ها</h2>
+        <div class="drivers" id="drivers"></div>
+      </article>
+    </section>
+
+    <section class="panel">
+      <h2>تایم‌لاین راستی‌آزمایی</h2>
+      <div class="timeline" id="timeline"></div>
+    </section>
+
+    <p class="disclaimer" id="disclaimer"></p>
+    <footer class="foot">Trust News · ایندکس نسبی از شواهد راستی‌آزمایی‌شده · نه پیش‌بینی قطعی جنگ</footer>
+  </main>
+
+  <script src="./assets/graph.js"></script>
+  <script src="./assets/app.js"></script>
+</body>
+</html>

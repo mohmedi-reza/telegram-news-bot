@@ -123,6 +123,25 @@ CREATE TABLE IF NOT EXISTS subscribers (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS situation_briefings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  headline_fa TEXT,
+  narrative_fa TEXT,
+  shifts_json TEXT NOT NULL DEFAULT '[]',
+  hot_links_json TEXT NOT NULL DEFAULT '[]',
+  risk_outlook_fa TEXT,
+  confidence INTEGER NOT NULL DEFAULT 0,
+  graph_json TEXT NOT NULL DEFAULT '{}',
+  situation_json TEXT NOT NULL DEFAULT '{}',
+  model_used TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_briefings_created
+  ON situation_briefings(created_at DESC);
 """
 
 

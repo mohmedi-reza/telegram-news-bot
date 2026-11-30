@@ -22,7 +22,8 @@ logger = logging.getLogger(__name__)
 
 WELCOME = (
     "سلام، به <b>Trust News</b> خوش آمدی 👋\n\n"
-    "اینجا خبرهای منابع را راستی‌آزمایی می‌کنیم و فقط نتیجهٔ بررسی‌شده را می‌فرستیم.\n\n"
+    "اینجا خبرهای منابع را راستی‌آزمایی می‌کنیم و نتیجهٔ بررسی‌شده را می‌فرستیم.\n"
+    "برای داشبورد تنش: /situation\n\n"
     "چی می‌خوای؟"
 )
 
@@ -52,6 +53,34 @@ class TrustNewsBot:
             WELCOME,
             disable_preview=True,
             reply_markup=_start_keyboard(),
+        )
+
+    def send_situation_link(self, chat_id: str) -> None:
+        url = (self.settings.miniapp_url or "").strip()
+        if not url:
+            self.tg.send_message(
+                chat_id,
+                "Situation Board هنوز پیکربندی نشده.\n"
+                "ادمین باید <code>MINIAPP_URL</code> (آدرس HTTPS عمومی) را در .env بگذارد "
+                "و سرور را با <code>python -m src.main serve-miniapp</code> بالا بیاورد.\n\n"
+                "در BotFather هم می‌توانی همان URL را به‌عنوان Mini App ثبت کنی "
+                "(مثلاً <code>t.me/YourBot/situation</code>).",
+                disable_preview=True,
+            )
+            return
+        # Channels can't use web_app buttons; deep-link / direct URL works for Mini Apps.
+        deep = url.rstrip("/")
+        markup = {
+            "inline_keyboard": [
+                [{"text": "باز کردن Situation Board", "url": deep}],
+            ]
+        }
+        self.tg.send_message(
+            chat_id,
+            "📊 <b>Situation Board</b>\n"
+            "شاخص تنش، بازیگران، پیوندها و تایم‌لاین از روی خبرهای راستی‌آزمایی‌شده:",
+            disable_preview=True,
+            reply_markup=markup,
         )
 
     def send_archived(self, chat_id: str, *, limit: int = 3) -> int:
@@ -211,12 +240,16 @@ class TrustNewsBot:
             self.send_welcome(chat_id)
             return
 
+        if text.startswith("/situation") or text.startswith("/board"):
+            self.send_situation_link(chat_id)
+            return
+
         admin = str(self.settings.admin_chat_id or "")
         if admin and chat_id != admin:
             if text.startswith("/"):
                 self.tg.send_message(
                     chat_id,
-                    "برای شروع دوباره /start را بزن.",
+                    "برای شروع دوباره /start را بزن.\nبرای Situation Board: /situation",
                     disable_preview=True,
                 )
             return
@@ -292,10 +325,15 @@ class TrustNewsBot:
                 f"gemini={len(s.gemini_key_list)} openrouter={len(s.openrouter_key_list)}"
             )
 
+        if cmd == "/situation" or cmd == "/board":
+            self.send_situation_link(str(self.settings.admin_chat_id))
+            return "لینک Situation Board ارسال شد."
+
         if cmd == "/help":
             return (
-                "کاربر:\n/start\n\n"
-                "ادمین:\n/addsource /sources /ingest /resolve /queue /run /history /bootstrap /keys"
+                "کاربر:\n/start\n/situation\n\n"
+                "ادمین:\n/addsource /sources /ingest /resolve /queue /run "
+                "/history /bootstrap /keys /situation"
             )
 
         return "دستور ناشناخته. /help یا /start"

@@ -130,7 +130,34 @@ sources.yaml
 | `bootstrap` | علامت‌زدن اخبار فعلی بدون تحلیل |
 | `add-source` | افزودن کانال |
 | `list-sources` | لیست منابع |
-| `admin-bot` | مدیریت از تلگرام |
+| `admin-bot` / `bot` | ربات تلگرام (`/start`, `/situation`) |
+| `serve-miniapp` | Situation Board (FastAPI + UI) |
+
+## Situation Board (Neural Mini App)
+
+پروداکشن روی **GitHub Pages** (همین ریپو):
+
+- URL: `https://mohmedi-reza.github.io/telegram-news-bot/`
+- گراف عصبی روابط + تحلیل AI هر ۲۴ ساعت
+- دکمه روی پست‌های کانال + پست پین‌شده
+- Workflow: `.github/workflows/deploy-miniapp.yml` (بعد از poll یا دستی)
+
+```bash
+# لوکال
+python -m src.main serve-miniapp --port 8080
+
+# تحلیل روزانه
+python -m src.main briefing
+
+# پست پین Situation در کانال + Menu Button
+python -m src.main publish-board
+```
+
+Variable: `MINIAPP_URL=https://mohmedi-reza.github.io/telegram-news-bot/`
+
+در BotFather یک‌بار Mini App با همین URL بساز (`/newapp`).
+
+شاخص تنش و گراف **پیش‌بینی قطعی جنگ نیستند**؛ از خبرهای راستی‌آزمایی‌شده ساخته می‌شوند.
 
 ## هزینه‌ها
 

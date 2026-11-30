@@ -142,6 +142,65 @@ def cmd_setup_channel(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_briefing(args: argparse.Namespace) -> int:
+    """Generate or show the 24h AI situation briefing."""
+    from src.situation.briefing import generate_daily_briefing, latest_briefing
+
+    if args.show:
+        b = latest_briefing()
+        if not b:
+            print("briefing: none")
+            return 1
+        print(f"#{b['id']} conf={b.get('confidence')} {b.get('created_at')}")
+        print(b.get("headline_fa"))
+        print(b.get("narrative_fa"))
+        return 0
+
+    b = generate_daily_briefing(Settings(), force=args.force)
+    print(
+        f"briefing #{b['id']} cached={b.get('cached')} "
+        f"conf={b.get('confidence')} model={b.get('model_used')}"
+    )
+    print(b.get("headline_fa"))
+    return 0
+
+
+def cmd_publish_board(_: argparse.Namespace) -> int:
+    """Post + pin Situation Board entry in DEST_CHANNEL and set bot menu."""
+    settings = Settings()
+    if not settings.has_telegram:
+        print("TELEGRAM_BOT_TOKEN و DEST_CHANNEL لازم است.")
+        return 1
+    if not settings.miniapp_url:
+        print("هشدار: MINIAPP_URL خالی است — دکمه ممکن است کار نکند.")
+    tg = TelegramClient(settings)
+    report = tg.publish_situation_board_post()
+    print(report)
+    return 0
+
+
+def cmd_serve_miniapp(args: argparse.Namespace) -> int:
+    """Serve Trust News Situation Mini App (FastAPI + static UI)."""
+    try:
+        import uvicorn
+    except ImportError as exc:
+        raise SystemExit(
+            "fastapi/uvicorn نصب نیست. اجرا کن: pip install fastapi uvicorn"
+        ) from exc
+
+    host = args.host
+    port = args.port
+    print(f"Situation Mini App → http://{host}:{port}")
+    print("برای تلگرام باید HTTPS عمومی باشد (Cloudflare Tunnel / ngrok / VPS).")
+    uvicorn.run(
+        "src.miniapp.server:app",
+        host=host,
+        port=port,
+        reload=args.reload,
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Free Telegram news fact-check bot")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -199,6 +258,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="تنظیم/بررسی کانال مقصد (ادمین، توضیح، چک‌لیست کامنت و ری‌اکشن)",
     )
     setup.set_defaults(func=cmd_setup_channel)
+
+    mini = sub.add_parser(
+        "serve-miniapp",
+        help="Situation Board Mini App (FastAPI + UI)",
+    )
+    mini.add_argument("--host", default="0.0.0.0")
+    mini.add_argument("--port", type=int, default=8080)
+    mini.add_argument("--reload", action="store_true")
+    mini.set_defaults(func=cmd_serve_miniapp)
+
+    brief = sub.add_parser("briefing", help="تحلیل AI روزانه Situation Board")
+    brief.add_argument("--force", action="store_true")
+    brief.add_argument("--show", action="store_true")
+    brief.set_defaults(func=cmd_briefing)
+
+    board = sub.add_parser(
+        "publish-board",
+        help="پست پین Situation Board در کانال + Menu Button",
+    )
+    board.set_defaults(func=cmd_publish_board)
 
     return parser
 
