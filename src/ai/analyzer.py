@@ -1,76 +1,46 @@
 from __future__ import annotations
 
-import json
+import logging
 import re
 from typing import Any
+from urllib.parse import urlparse
 
-import httpx
-
+from src.ai.client import LLMClient
+from src.ai.planner import ClaimPlan, plan_claims
 from src.config import Settings
 from src.models import EvidenceItem, NewsPost, Verdict
+from src.search.web_search import gather_evidence
 
-SYSTEM_PROMPT = """تو یک راستی‌آزمای حرفه‌ای خبر نظامی/سیاسی هستی؛ خروجی‌ات باید شبیه یک فکت‌چک کامل باشد نه یک بازنویسی کوتاه.
+logger = logging.getLogger(__name__)
 
-قوانین سخت:
-1) فقط بر اساس متن خبر منبع + شواهد وب حکم بده. چیزی که در شواهد نیست را اختراع نکن.
-2) اگر شواهد کافی نیست → unverified (حدس نزن).
-3) اگر خبر درست است ولی جزئیات مهم/nuance دارد، حتماً بگو: اصل خبر درست است، اما …
-4) نقل‌قول‌ها را فقط وقتی بنویس که در snippet/متن شواهد آمده باشد (یا نقل‌قول نزدیک با ذکر منبع).
-5) منابع را با نام رسانه بنویس (مثلاً Times of Israel، Ynet، العربیه) نه فقط URL.
-6) نظر/تحلیل کانال را از خبر قابل‌تأیید جدا کن.
-7) فقط JSON معتبر برگردان، بدون markdown.
+FACTCHECK_SYSTEM = """You are a rigorous multilingual news fact-checker.
+Use ONLY the provided evidence cards. Do not invent sources, quotes, or facts.
+If evidence is weak/conflicting → lower score and mark unverified points.
+Always separate: what is correct, what is wrong/misleading, what is unproven.
+Output compact Persian JSON only.
 """
 
 
-def _build_user_prompt(post: NewsPost, evidence: list[EvidenceItem]) -> str:
-    evidence_lines = []
-    for i, e in enumerate(evidence, 1):
-        snippet = (e.snippet or "").strip()
-        if len(snippet) > 900:
-            snippet = snippet[:900] + "…"
-        evidence_lines.append(
-            f"{i}. [{e.provider}] {e.title}\n"
-            f"   URL: {e.url}\n"
-            f"   Content: {snippet or '(بدون متن)'}"
+def _host(url: str) -> str:
+    try:
+        return urlparse(url).netloc.lower().removeprefix("www.")
+    except Exception:
+        return url
+
+
+def _compress_evidence(evidence: list[EvidenceItem], *, limit: int = 8, snip: int = 420) -> str:
+    """Keep tokens low: short cards with host + claim-relevant excerpt."""
+    lines: list[str] = []
+    for i, e in enumerate(evidence[:limit], 1):
+        snippet = re.sub(r"\s+", " ", (e.snippet or "").strip())
+        if len(snippet) > snip:
+            snippet = snippet[:snip] + "…"
+        lines.append(
+            f"[{i}] {_host(e.url)} | {e.title[:110]}\n"
+            f"URL: {e.url}\n"
+            f"{snippet or '(no excerpt)'}"
         )
-    evidence_block = "\n".join(evidence_lines) if evidence_lines else "(هیچ شاهدی پیدا نشد)"
-    return f"""ادعای کانال منبع (@{post.source_handle}):
-{post.text}
-
-لینک پست: {post.url}
-
-شواهد وب (عنوان + متن استخراج‌شده):
-{evidence_block}
-
-یک فکت‌چک کامل به فارسی بنویس و فقط JSON زیر را برگردان:
-{{
-  "label": "verified|likely_true|unverified|likely_false|false|opinion",
-  "confidence": 0-100,
-  "verdict_fa": "پاسخ مستقیم ۱–۲ جمله‌ای مثل: بله اصل خبر تأیید شده؛ اما … / خیر… / هنوز تأیید نشده…",
-  "summary_fa": "بازنویسی خنثی ادعای اصلی در ۱ جمله",
-  "context_fa": "چه اتفاقی افتاد: زمینه، کجا گفته شد، کی گفته، در پاسخ به چه چیزی (۳ تا ۷ جمله؛ جزئیات مهم را حذف نکن)",
-  "quotes_fa": ["نقل‌قول دقیق یا نزدیک از شواهد، در صورت وجود"],
-  "rewritten_fa": "متن کوتاه خنثی برای کپشن عکس (۲ تا ۴ جمله؛ بدون لیست)",
-  "reasons_fa": ["چرا این حکم را دادی — هر مورد یک دلیل مشخص با ارجاع به منبع"],
-  "source_notes_fa": ["نام رسانه — چه چیزی را گزارش کرده (حداکثر ۶ مورد از معتبرترین‌ها)"],
-  "caveats_fa": ["نکته احتیاطی / nuance / چیزی که کانال نگفته"],
-  "evidence_used": ["فقط URLهای واقعی از لیست شواهد بالا"]
-}}
-
-استاندارد کیفیت: اگر کسی فکت‌چک حرفه‌ای خوانده، باید بعد از خواندن بداند اصل ادعا درست است یا نه، nuance چیست، چه نقل‌قول‌هایی هست، و کدام رسانه‌ها تأیید کرده‌اند.
-"""
-
-
-def _extract_json(text: str) -> dict[str, Any]:
-    text = text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("No JSON object in model response")
-    return json.loads(text[start : end + 1])
+    return "\n\n".join(lines) if lines else "(no evidence)"
 
 
 def _as_list(value: Any, *, limit: int) -> list[str]:
@@ -81,31 +51,53 @@ def _as_list(value: Any, *, limit: int) -> list[str]:
     return [str(x).strip() for x in value if str(x).strip()][:limit]
 
 
-def _to_verdict(data: dict[str, Any]) -> Verdict:
-    label = str(data.get("label", "unverified")).lower().strip()
+def _clamp(n: Any, default: int = 0) -> int:
+    try:
+        return max(0, min(100, int(n)))
+    except Exception:
+        return default
+
+
+def _label_from_score(score: int, raw_label: str) -> str:
     allowed = {"verified", "likely_true", "unverified", "likely_false", "false", "opinion"}
-    if label not in allowed:
-        label = "unverified"
-    confidence = int(data.get("confidence", 0))
-    confidence = max(0, min(100, confidence))
+    label = (raw_label or "").lower().strip()
+    if label in allowed:
+        return label
+    if score >= 85:
+        return "verified"
+    if score >= 70:
+        return "likely_true"
+    if score >= 45:
+        return "unverified"
+    if score >= 25:
+        return "likely_false"
+    return "false"
+
+
+def _to_verdict(data: dict[str, Any]) -> Verdict:
+    score = _clamp(data.get("score"), 0)
+    confidence = _clamp(data.get("confidence"), score)
+    label = _label_from_score(score, str(data.get("label", "")))
 
     summary = str(data.get("summary_fa") or "").strip() or "تحلیل موجود نیست."
     rewritten = str(data.get("rewritten_fa") or "").strip() or summary
-    verdict_fa = str(data.get("verdict_fa") or "").strip()
-    if not verdict_fa:
-        verdict_fa = summary
+    verdict_fa = str(data.get("verdict_fa") or "").strip() or summary
 
     return Verdict(
         label=label,  # type: ignore[arg-type]
         confidence=confidence,
+        score=score,
         verdict_fa=verdict_fa,
         summary_fa=summary,
         context_fa=str(data.get("context_fa") or "").strip(),
         quotes_fa=_as_list(data.get("quotes_fa"), limit=5),
         rewritten_fa=rewritten,
-        reasons_fa=_as_list(data.get("reasons_fa"), limit=8),
+        correct_points_fa=_as_list(data.get("correct_points_fa"), limit=6),
+        incorrect_points_fa=_as_list(data.get("incorrect_points_fa"), limit=6),
+        unverified_points_fa=_as_list(data.get("unverified_points_fa"), limit=6),
+        reasons_fa=_as_list(data.get("reasons_fa"), limit=6),
         source_notes_fa=_as_list(data.get("source_notes_fa"), limit=6),
-        caveats_fa=_as_list(data.get("caveats_fa"), limit=6),
+        caveats_fa=_as_list(data.get("caveats_fa"), limit=5),
         evidence_used=_as_list(data.get("evidence_used"), limit=8),
     )
 
@@ -113,93 +105,77 @@ def _to_verdict(data: dict[str, Any]) -> Verdict:
 class AIAnalyzer:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.llm = LLMClient(settings)
 
-    def analyze(self, post: NewsPost, evidence: list[EvidenceItem]) -> tuple[Verdict, str]:
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": _build_user_prompt(post, evidence)},
-        ]
-        errors: list[str] = []
-
-        if self.settings.groq_api_key:
-            try:
-                raw = self._chat_openai_compatible(
-                    base_url="https://api.groq.com/openai/v1",
-                    api_key=self.settings.groq_api_key,
-                    model=self.settings.groq_model,
-                    messages=messages,
-                )
-                return _to_verdict(_extract_json(raw)), f"groq:{self.settings.groq_model}"
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"groq: {exc}")
-
-        if self.settings.gemini_api_key:
-            try:
-                raw = self._chat_gemini(messages)
-                return _to_verdict(_extract_json(raw)), f"gemini:{self.settings.gemini_model}"
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"gemini: {exc}")
-
-        if self.settings.openrouter_api_key:
-            try:
-                raw = self._chat_openai_compatible(
-                    base_url="https://openrouter.ai/api/v1",
-                    api_key=self.settings.openrouter_api_key,
-                    model=self.settings.openrouter_model,
-                    messages=messages,
-                )
-                return _to_verdict(_extract_json(raw)), f"openrouter:{self.settings.openrouter_model}"
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"openrouter: {exc}")
-
-        detail = " | ".join(errors) if errors else "no AI key configured"
-        raise RuntimeError(f"All AI providers failed: {detail}")
-
-    def _chat_openai_compatible(
-        self,
-        *,
-        base_url: str,
-        api_key: str,
-        model: str,
-        messages: list[dict[str, str]],
-    ) -> str:
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.15,
-            "response_format": {"type": "json_object"},
-        }
-        with httpx.Client(timeout=120.0) as client:
-            resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-            if resp.status_code >= 400:
-                payload.pop("response_format", None)
-                resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"]
-
-    def _chat_gemini(self, messages: list[dict[str, str]]) -> str:
-        system = next((m["content"] for m in messages if m["role"] == "system"), "")
-        user = next((m["content"] for m in messages if m["role"] == "user"), "")
-        model = self.settings.gemini_model
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
+    def plan_and_gather(self, post: NewsPost) -> tuple[ClaimPlan, list[EvidenceItem], list[str], str]:
+        plan, planner_model = plan_claims(post.text, settings=self.settings)
+        evidence, queries = gather_evidence(
+            post.text,
+            queries=plan.queries or None,
+            max_per_provider=5,
         )
-        payload = {
-            "system_instruction": {"parts": [{"text": system}]},
-            "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {
-                "temperature": 0.15,
-                "responseMimeType": "application/json",
-            },
-        }
-        with httpx.Client(timeout=120.0) as client:
-            resp = client.post(url, params={"key": self.settings.gemini_api_key}, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"]
+        return plan, evidence, queries, planner_model
+
+    def analyze(
+        self,
+        post: NewsPost,
+        evidence: list[EvidenceItem],
+        *,
+        plan: ClaimPlan | None = None,
+    ) -> tuple[Verdict, str]:
+        plan = plan or ClaimPlan(
+            core_claim_fa=post.text[:220],
+            core_claim_en=post.text[:220],
+            claim_atoms=[post.text[:180]],
+        )
+        atoms = plan.claim_atoms or [plan.core_claim_en or plan.core_claim_fa]
+        atoms_block = "\n".join(f"- {a}" for a in atoms[:5])
+        evidence_block = _compress_evidence(evidence, limit=8, snip=420)
+
+        user = f"""Source channel: @{post.source_handle}
+Source URL: {post.url}
+
+Core claim (FA): {plan.core_claim_fa}
+Core claim (EN): {plan.core_claim_en}
+
+Atomic claims to check:
+{atoms_block}
+
+Evidence cards (multi-language web/news):
+{evidence_block}
+
+Return JSON:
+{{
+  "label": "verified|likely_true|unverified|likely_false|false|opinion",
+  "score": 0-100,
+  "confidence": 0-100,
+  "verdict_fa": "1-2 sentences: overall judgment + key nuance",
+  "summary_fa": "neutral 1-sentence claim restatement",
+  "context_fa": "what happened, where, who, when (3-6 sentences)",
+  "quotes_fa": ["only quotes supported by evidence"],
+  "rewritten_fa": "2-4 neutral Persian sentences for photo caption",
+  "correct_points_fa": ["what in the source claim is supported"],
+  "incorrect_points_fa": ["what is false/misleading/wrong detail"],
+  "unverified_points_fa": ["what remains unproven"],
+  "source_notes_fa": ["Outlet — what it reported"],
+  "caveats_fa": ["important caveats"],
+  "evidence_used": ["only URLs from cards above"],
+  "reasons_fa": ["short scoring rationale"]
+}}
+
+Scoring guide:
+- 90-100: core claim confirmed by multiple independent reputable outlets
+- 70-89: mostly true, minor wrong/unverified details
+- 40-69: mixed / insufficient / conflicting
+- 20-39: mostly false or heavily misleading
+- 0-19: false
+Prefer international + local sources together. Persian-only evidence is NOT enough when the story is international.
+"""
+
+        data, model = self.llm.chat_json(
+            system=FACTCHECK_SYSTEM,
+            user=user,
+            temperature=0.1,
+            max_tokens=1200,
+        )
+        return _to_verdict(data), model

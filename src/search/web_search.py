@@ -329,17 +329,28 @@ def _dedupe(items: list[EvidenceItem]) -> list[EvidenceItem]:
     return out
 
 
-def gather_evidence(claim: str, *, max_per_provider: int = 6) -> tuple[list[EvidenceItem], list[str]]:
-    queries = build_search_queries(claim)
-    if not queries:
+def gather_evidence(
+    claim: str,
+    *,
+    queries: list[str] | None = None,
+    max_per_provider: int = 5,
+) -> tuple[list[EvidenceItem], list[str]]:
+    """Wide multilingual search. Prefer caller-provided AI queries; fallback to heuristics."""
+    qlist = [q.strip() for q in (queries or []) if q and len(q.strip()) >= 8]
+    if not qlist:
+        qlist = build_search_queries(claim)
+    if not qlist:
         return [], []
 
+    # Cap queries for latency/token budget while keeping language diversity
+    qlist = qlist[:6]
+
     evidence: list[EvidenceItem] = []
-    for q in queries:
+    for q in qlist:
         evidence.extend(search_ddgs(q, max_results=max_per_provider))
         evidence.extend(search_google_news_rss(q, max_results=max_per_provider))
 
-    ranked = sorted(_dedupe(evidence), key=_score, reverse=True)[:14]
-    ranked = enrich_evidence_with_pages(ranked, limit=5)
+    ranked = sorted(_dedupe(evidence), key=_score, reverse=True)[:16]
+    ranked = enrich_evidence_with_pages(ranked, limit=6)
     ranked = sorted(ranked, key=_score, reverse=True)[:12]
-    return ranked, queries
+    return ranked, qlist

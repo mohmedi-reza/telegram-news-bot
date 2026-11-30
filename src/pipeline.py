@@ -5,7 +5,6 @@ import logging
 from src.ai.analyzer import AIAnalyzer
 from src.config import Settings, SourceConfig, load_sources
 from src.models import AnalysisResult
-from src.search.web_search import gather_evidence
 from src.sources.telegram_web import fetch_latest_posts
 from src.storage import StateStore
 from src.telegram.publisher import TelegramClient
@@ -21,18 +20,22 @@ def analyze_post(
     settings: Settings,
     analyzer: AIAnalyzer,
 ) -> AnalysisResult:
-    evidence, queries = gather_evidence(post.text)
-    verdict, model_used = analyzer.analyze(post, evidence)
+    # 1) AI plans multilingual queries (low token) → 2) wide search → 3) scored fact-check
+    plan, evidence, queries, planner_model = analyzer.plan_and_gather(post)
+    verdict, checker_model = analyzer.analyze(post, evidence, plan=plan)
     should_publish = (
-        verdict.label in PUBLISHABLE and verdict.confidence >= settings.min_confidence
+        verdict.label in PUBLISHABLE
+        and max(verdict.confidence, verdict.score) >= settings.min_confidence
     )
     return AnalysisResult(
         post=post,
         evidence=evidence,
         verdict=verdict,
-        model_used=model_used,
+        model_used=f"{planner_model}|{checker_model}",
         should_publish=should_publish,
         search_queries=queries,
+        core_claim_en=plan.core_claim_en,
+        claim_atoms=plan.claim_atoms,
     )
 
 

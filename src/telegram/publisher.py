@@ -20,6 +20,13 @@ LABEL_FA = {
     "opinion": "💬 نظر / تحلیل",
 }
 
+
+def _score_line(v) -> str:
+    score = getattr(v, "score", None)
+    if score is None:
+        score = v.confidence
+    return f"اسکور حقیقت <b>{int(score)}/100</b>  ·  اطمینان <b>{v.confidence}%</b>"
+
 # Telegram caption limit is 1024; message limit 4096
 CAPTION_LIMIT = 1020
 MESSAGE_LIMIT = 3900
@@ -78,14 +85,30 @@ def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
     source = result.post.source_handle.lstrip("@")
 
     lines = [
-        f"<b>{_esc(label)}</b>  ·  اطمینان <b>{v.confidence}%</b>",
+        f"<b>{_esc(label)}</b>",
+        _score_line(v),
         "",
-        f"<b>حکم</b>",
+        "<b>حکم</b>",
         _esc(v.verdict_fa or v.summary_fa).strip(),
     ]
 
     if v.summary_fa and v.summary_fa.strip() not in {(v.verdict_fa or "").strip(), (v.rewritten_fa or "").strip()}:
-        lines += ["", f"<b>ادعا</b>", _esc(v.summary_fa).strip()]
+        lines += ["", "<b>ادعا</b>", _esc(v.summary_fa).strip()]
+
+    if v.correct_points_fa and not compact:
+        lines += ["", "<b>نکات درست</b>"]
+        for p in v.correct_points_fa[:5]:
+            lines.append(f"✓ {_esc(p)}")
+
+    if v.incorrect_points_fa and not compact:
+        lines += ["", "<b>نکات نادرست / گمراه‌کننده</b>"]
+        for p in v.incorrect_points_fa[:5]:
+            lines.append(f"✗ {_esc(p)}")
+
+    if v.unverified_points_fa and not compact:
+        lines += ["", "<b>هنوز تأییدنشده</b>"]
+        for p in v.unverified_points_fa[:4]:
+            lines.append(f"? {_esc(p)}")
 
     if v.context_fa and not compact:
         lines += ["", "<b>چه اتفاقی افتاد؟</b>", _esc(v.context_fa).strip()]
@@ -96,39 +119,23 @@ def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
             lines.append(f"«{_esc(q)}»")
 
     if v.source_notes_fa and not compact:
-        lines += ["", "<b>منابع تأییدکننده</b>"]
+        lines += ["", "<b>منابع بررسی‌شده</b>"]
         for note in v.source_notes_fa[:5]:
             lines.append(f"• {_esc(note)}")
-    elif not compact:
-        evidence = _evidence_links(result, limit=5)
-        if evidence:
-            lines += ["", "<b>منابع بررسی‌شده</b>"]
-            for i, e in enumerate(evidence, 1):
-                title = (e.title or _host(e.url)).strip()
-                if len(title) > 70:
-                    title = title[:67] + "…"
-                lines.append(f"{i}. {_a(e.url, title)}")
 
     if v.caveats_fa:
         lines += ["", "<b>نکات مهم</b>"]
         for c in v.caveats_fa[:3]:
             lines.append(f"• {_esc(c)}")
 
-    if v.reasons_fa and not compact and not v.source_notes_fa:
-        lines += ["", "<b>دلایل</b>"]
-        for r in v.reasons_fa[:4]:
-            lines.append(f"• {_esc(r)}")
-
-    # Always link cited URLs when we have source notes (notes are text-only)
-    if v.source_notes_fa and not compact:
-        evidence = _evidence_links(result, limit=5)
-        if evidence:
-            lines += ["", "<b>لینک منابع</b>"]
-            for i, e in enumerate(evidence, 1):
-                title = (e.title or _host(e.url)).strip()
-                if len(title) > 60:
-                    title = title[:57] + "…"
-                lines.append(f"{i}. {_a(e.url, title)}")
+    evidence = _evidence_links(result, limit=5)
+    if evidence and not compact:
+        lines += ["", "<b>لینک منابع</b>"]
+        for i, e in enumerate(evidence, 1):
+            title = (e.title or _host(e.url)).strip()
+            if len(title) > 60:
+                title = title[:57] + "…"
+            lines.append(f"{i}. {_a(e.url, title)}")
 
     lines += [
         "",
@@ -144,7 +151,8 @@ def format_photo_caption(result: AnalysisResult) -> str:
     label = LABEL_FA.get(v.label, v.label)
     source = result.post.source_handle.lstrip("@")
     footer = f"\n\n📌 {_a(result.post.url, '@' + source)}"
-    header = f"<b>{_esc(label)}</b>  ·  {v.confidence}%\n\n"
+    score = getattr(v, "score", None) or v.confidence
+    header = f"<b>{_esc(label)}</b>  ·  اسکور {int(score)}/100\n\n"
 
     def build(body: str, evidence_n: int) -> str:
         parts = [header.rstrip("\n"), "", _esc(body)]
@@ -158,7 +166,6 @@ def format_photo_caption(result: AnalysisResult) -> str:
                 parts.append(f"{i}. {_a(e.url, title)}")
         return "\n".join(parts) + footer
 
-    # Prefer verdict line + short rewrite for caption
     body = (v.verdict_fa or "").strip()
     if v.rewritten_fa and v.rewritten_fa.strip() not in body:
         body = (body + "\n\n" + v.rewritten_fa.strip()).strip() if body else v.rewritten_fa.strip()
@@ -177,8 +184,9 @@ def format_admin_html(result: AnalysisResult) -> str:
     v = result.verdict
     label = LABEL_FA.get(v.label, v.label)
     evidence = _evidence_links(result, limit=3)
+    score = getattr(v, "score", None) or v.confidence
     lines = [
-        f"<b>رد شد</b> — {_esc(label)} ({v.confidence}%)",
+        f"<b>رد شد</b> — {_esc(label)} · اسکور {int(score)}/100",
         "",
         _esc(v.verdict_fa or v.summary_fa),
     ]
