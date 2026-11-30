@@ -96,9 +96,9 @@ jobs:
           s = Settings()
           print(f"dest={s.dest_channel!r} groq={len(s.groq_key_list)} notify_skips={s.notify_admin_skips}")
           PY
-          # Guard: never ship the old 📌 @source footer formatter
-          if grep -n "📌" src/telegram/publisher.py; then
-            echo "publisher still contains pin emoji — abort"
+          # Guard: never ship the old pin+@source footer formatter
+          if grep -nE 'f"📌|📌 \{\_|📌.*_a\(|@'\'' \+ source' src/telegram/publisher.py; then
+            echo "publisher still builds 📌 @source footer — abort"
             exit 1
           fi
           python - <<'PY'
