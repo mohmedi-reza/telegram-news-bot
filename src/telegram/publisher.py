@@ -77,11 +77,6 @@ def _truth_score(v: Verdict) -> int:
     return int(score)
 
 
-def _meter(score: int, *, width: int = 10) -> str:
-    filled = max(0, min(width, round(score / (100 / width))))
-    return "▓" * filled + "░" * (width - filled)
-
-
 def _paragraphs(text: str, *, max_paras: int = 5) -> list[str]:
     text = (text or "").strip()
     if not text:
@@ -125,50 +120,38 @@ def _evidence_links(result: AnalysisResult, *, limit: int = 5) -> list[EvidenceI
     return ordered[:limit]
 
 
-def _score_card(v: Verdict) -> str:
-    """Modern TrustScore card for the MAIN news post only."""
+def _score_line(v: Verdict) -> str:
+    """Minimal score line for the MAIN news post — no bars, no shouty headers."""
     score = _truth_score(v)
-    icon = LABEL_ICON.get(v.label, "🟡")
     label = LABEL_FA.get(v.label, v.label)
-    return (
-        "<blockquote>"
-        f"<b>◈  TRUST SCORE</b>\n"
-        f"<b>{_fa_digits(score)}</b><i> / ۱۰۰</i>\n"
-        f"<code>{_meter(score)}</code>\n"
-        f"{icon}  <b>{_esc(label)}</b>"
-        "</blockquote>"
-    )
+    return f"<b>{_fa_digits(score)}</b><i>/۱۰۰</i>  ·  {_esc(label)}"
 
 
 def format_main_caption(result: AnalysisResult) -> str:
-    """Main news card: score + short story. Clean, scannable, modern."""
+    """Main news card: quiet score + short story."""
     v = result.verdict
     source = result.post.source_handle.lstrip("@")
-    card = _score_card(v)
+    score = _score_line(v)
 
     body = (v.rewritten_fa or v.summary_fa or v.verdict_fa or "").strip()
     paras = _paragraphs(body, max_paras=3)
 
-    lines = [card, ""]
+    lines = [score, ""]
     for p in paras:
         lines.append(_esc(p))
         lines.append("")
 
     evidence = _evidence_links(result, limit=2)
     if evidence:
-        lines.append(f"<b>منابع کلیدی</b>")
+        lines.append("<b>منابع</b>")
         for e in evidence:
             title = (e.title or _host(e.url)).strip()
             if len(title) > 40:
                 title = title[:37] + "…"
-            lines.append(f"› {_a(e.url, title)}")
+            lines.append(_a(e.url, title))
         lines.append("")
 
-    lines += [
-        DIVIDER,
-        f"📌  {_a(result.post.url, '@' + source)}",
-        f"<i>{_esc(BRAND)}</i>  ·  #راستی‌آزمایی",
-    ]
+    lines.append(f"📌 {_a(result.post.url, '@' + source)}")
     caption = "\n".join(lines).strip()
     if len(caption) <= CAPTION_LIMIT:
         return caption
@@ -176,18 +159,11 @@ def format_main_caption(result: AnalysisResult) -> str:
     for max_body in (280, 180, 100):
         trimmed = body if len(body) <= max_body else body[: max_body - 1] + "…"
         compact = "\n".join(
-            [
-                card,
-                "",
-                _esc(trimmed),
-                "",
-                DIVIDER,
-                f"📌  {_a(result.post.url, '@' + source)}",
-            ]
+            [score, "", _esc(trimmed), "", f"📌 {_a(result.post.url, '@' + source)}"]
         ).strip()
         if len(compact) <= CAPTION_LIMIT:
             return compact
-    return f"{card}\n\n📌  {_a(result.post.url, '@' + source)}"
+    return f"{score}\n\n📌 {_a(result.post.url, '@' + source)}"
 
 
 def format_trustnews_reply(result: AnalysisResult) -> str:
