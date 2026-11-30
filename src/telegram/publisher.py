@@ -330,7 +330,7 @@ class TelegramClient:
         except Exception:
             return None
 
-    def _deliver_to_chat(self, chat_id: str, result: AnalysisResult) -> dict:
+    def deliver_to_chat(self, chat_id: str, result: AnalysisResult) -> dict:
         caption = format_main_caption(result)
         analysis = format_trustnews_reply(result)
         if result.post.image_url:
@@ -364,7 +364,7 @@ class TelegramClient:
         except Exception:
             logger.exception("Archive save failed")
 
-        main_resp = self._deliver_to_chat(self.settings.dest_channel, result)
+        main_resp = self.deliver_to_chat(self.settings.dest_channel, result)
 
         # Fan-out to subscribers (skip dest to avoid duplicate)
         try:
@@ -375,7 +375,7 @@ class TelegramClient:
                 if str(chat_id) == dest:
                     continue
                 try:
-                    self._deliver_to_chat(str(chat_id), result)
+                    self.deliver_to_chat(str(chat_id), result)
                 except Exception:
                     logger.exception("Fan-out failed for %s", chat_id)
         except Exception:

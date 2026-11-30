@@ -170,6 +170,59 @@ def run_once(
     return resolve_queue(settings, limit=limit, dry_run=dry_run, require_ai=True)
 
 
+def analyze_recent_posts(
+    settings: Settings | None = None,
+    *,
+    limit: int = 3,
+    pages: int = 1,
+) -> list[AnalysisResult]:
+    """
+    Fact-check the newest posts from enabled sources (for /start history).
+    Does not require them to be unseen — used to really load previous news.
+    """
+    settings = settings or Settings()
+    if not settings.has_ai:
+        raise RuntimeError("کلید AI لازم است.")
+
+    analyzer = AIAnalyzer(settings)
+    store = StateStore()
+    collected: list[NewsPost] = []
+    for source in load_sources():
+        if not source.enabled or source.type != "telegram_web":
+            continue
+        posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
+        collected.extend(posts)
+
+    # Newest first, unique by source:post
+    seen_keys: set[str] = set()
+    ordered: list[NewsPost] = []
+    for post in sorted(collected, key=lambda p: p.post_id, reverse=True):
+        k = f"{post.source_id}:{post.post_id}"
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        ordered.append(post)
+        if len(ordered) >= limit:
+            break
+
+    results: list[AnalysisResult] = []
+    for post in ordered:
+        try:
+            result = analyze_post(post, settings=settings, analyzer=analyzer)
+            results.append(result)
+            # Mark seen so the durable queue won't re-treat as brand-new flood
+            if not store.seen(post.source_id, post.post_id):
+                store.mark(
+                    post.source_id,
+                    post.post_id,
+                    status="history_backfill",
+                    confidence=result.verdict.confidence,
+                )
+        except Exception:
+            logger.exception("History analyze failed for %s", post.url)
+    return results
+
+
 def bootstrap_seen(settings: Settings | None = None, *, pages: int = 1) -> int:
     """Mark current posts as seen without analyzing (first-run safety)."""
     settings = settings or Settings()

@@ -7,7 +7,13 @@ from typing import Any
 import httpx
 
 from src.config import Settings, add_telegram_source, load_sources
-from src.pipeline import bootstrap_seen, ingest_new_posts, resolve_queue, run_once
+from src.pipeline import (
+    analyze_recent_posts,
+    bootstrap_seen,
+    ingest_new_posts,
+    resolve_queue,
+    run_once,
+)
 from src.queue_store import QueueStore
 from src.subscribers import ArchiveStore, SubscriberStore
 from src.telegram.publisher import TelegramClient
@@ -48,20 +54,10 @@ class TrustNewsBot:
             reply_markup=_start_keyboard(),
         )
 
-    def send_history(self, chat_id: str, *, limit: int = 3) -> int:
+    def send_archived(self, chat_id: str, *, limit: int = 3) -> int:
         items = self.archive.latest(limit=limit)
         if not items:
-            self.tg.send_message(
-                chat_id,
-                "هنوز آرشیوی از خبرهای بررسی‌شده نداریم. از این به بعد خبرهای جدید برایت می‌آید.",
-                disable_preview=True,
-            )
             return 0
-        self.tg.send_message(
-            chat_id,
-            f"آخرین <b>{len(items)}</b> خبر بررسی‌شده:",
-            disable_preview=True,
-        )
         for item in items:
             caption = item.get("caption_html") or ""
             analysis = item.get("analysis_html") or ""
@@ -84,13 +80,83 @@ class TrustNewsBot:
                         reply_to_message_id=mid,
                     )
             except Exception:
-                logger.exception("Failed sending history item to %s", chat_id)
-                try:
-                    self.tg.send_message(chat_id, caption or analysis, disable_preview=True)
-                except Exception:
-                    pass
-            time.sleep(0.4)
+                logger.exception("Failed sending archived item to %s", chat_id)
+            time.sleep(0.35)
         return len(items)
+
+    def load_and_send_previous(self, chat_id: str, *, limit: int = 3) -> int:
+        """
+        Really load previous source news: live fact-check newest posts, archive, deliver.
+        Falls back to archive-only if AI fails mid-way but archive has items.
+        """
+        # Fast path: if we already have enough archived analyses, send those first
+        archived = self.archive.latest(limit=limit)
+        if len(archived) >= limit:
+            self.tg.send_message(
+                chat_id,
+                f"آخرین <b>{limit}</b> خبر بررسی‌شده از آرشیو:",
+                disable_preview=True,
+            )
+            return self.send_archived(chat_id, limit=limit)
+
+        self.tg.send_message(
+            chat_id,
+            "دارم خبرهای اخیر منابع را می‌گیرم و <b>واقعی</b> راستی‌آزمایی می‌کنم…\n"
+            "این کار ممکن است چند دقیقه طول بکشد.",
+            disable_preview=True,
+        )
+
+        try:
+            results = analyze_recent_posts(self.settings, limit=limit, pages=1)
+        except Exception as exc:
+            logger.exception("Live history backfill failed")
+            if archived:
+                self.tg.send_message(
+                    chat_id,
+                    "تحلیل زنده فعلاً ممکن نبود؛ آرشیو موجود را می‌فرستم.",
+                    disable_preview=True,
+                )
+                return self.send_archived(chat_id, limit=limit)
+            self.tg.send_message(
+                chat_id,
+                f"نتوانستم خبرهای قبلی را الان بررسی کنم.\n<code>{exc}</code>\n"
+                "بعداً دوباره /start بزن یا صبر کن تا توکن آزاد شود.",
+                disable_preview=True,
+            )
+            return 0
+
+        if not results:
+            if archived:
+                return self.send_archived(chat_id, limit=limit)
+            self.tg.send_message(
+                chat_id,
+                "خبری از منابع پیدا نشد.",
+                disable_preview=True,
+            )
+            return 0
+
+        self.tg.send_message(
+            chat_id,
+            f"<b>{len(results)}</b> خبر اخیر بررسی شد — الان می‌فرستم:",
+            disable_preview=True,
+        )
+
+        sent = 0
+        for result in results:
+            try:
+                self.archive.add(result)
+                self.tg.deliver_to_chat(chat_id, result)
+                sent += 1
+            except Exception:
+                logger.exception("Deliver history failed for %s", result.post.url)
+            time.sleep(0.5)
+
+        self.tg.send_message(
+            chat_id,
+            "تمام ✅ از این به بعد خبرهای جدید را هم می‌گیری.",
+            disable_preview=True,
+        )
+        return sent
 
     def handle_callback(self, callback: dict[str, Any]) -> None:
         data = callback.get("data") or ""
@@ -105,7 +171,11 @@ class TrustNewsBot:
             try:
                 self.tg._request(
                     "answerCallbackQuery",
-                    data={"callback_query_id": cq_id},
+                    data={
+                        "callback_query_id": cq_id,
+                        "text": "باشه، شروع می‌کنم…",
+                        "show_alert": False,
+                    },
                 )
             except Exception:
                 pass
@@ -125,10 +195,10 @@ class TrustNewsBot:
         self.subs.upsert(chat_id, preference="with_history", name=name)
         self.tg.send_message(
             chat_id,
-            "باشه ✅\nاول چند خبر قبلی را می‌فرستم، بعد خبرهای جدید را هم می‌گیری.",
+            "باشه ✅\nالان خبرهای قبلی را <b>واقعی</b> از منابع لود و بررسی می‌کنم.",
             disable_preview=True,
         )
-        self.send_history(chat_id, limit=3)
+        self.load_and_send_previous(chat_id, limit=3)
 
     def handle_message(self, message: dict[str, Any]) -> None:
         chat = message.get("chat") or {}
@@ -137,12 +207,10 @@ class TrustNewsBot:
         if not chat_id or not text:
             return
 
-        # /start for everyone
         if text.startswith("/start"):
             self.send_welcome(chat_id)
             return
 
-        # Admin-only commands
         admin = str(self.settings.admin_chat_id or "")
         if admin and chat_id != admin:
             if text.startswith("/"):
@@ -209,6 +277,10 @@ class TrustNewsBot:
                 f"{r.verdict.label} {r.verdict.score} — {r.post.url}" for r in results
             )
 
+        if cmd == "/history":
+            n = self.load_and_send_previous(str(self.settings.admin_chat_id), limit=3)
+            return f"history sent={n}"
+
         if cmd == "/bootstrap":
             n = bootstrap_seen(pages=2)
             return f"{n} پست فعلی دیده‌شده شد."
@@ -223,7 +295,7 @@ class TrustNewsBot:
         if cmd == "/help":
             return (
                 "کاربر:\n/start\n\n"
-                "ادمین:\n/addsource /sources /ingest /resolve /queue /run /bootstrap /keys"
+                "ادمین:\n/addsource /sources /ingest /resolve /queue /run /history /bootstrap /keys"
             )
 
         return "دستور ناشناخته. /help یا /start"
