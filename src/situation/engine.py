@@ -10,77 +10,28 @@ from src.db import get_db
 
 # graph import deferred inside build to avoid circular imports at module load
 
-# Actors / theaters we track for the Situation Board
-ACTORS: dict[str, dict[str, Any]] = {
-    "iran": {
-        "title_fa": "ایران",
-        "keywords": [
-            "ایران",
-            "تهران",
-            "سپاه",
-            "رضایی",
-            "iran",
-            "tehran",
-            "irgc",
-        ],
-    },
-    "usa": {
-        "title_fa": "آمریکا",
-        "keywords": [
-            "آمریکا",
-            "ایالات متحده",
-            "واشنگتن",
-            "آمریکایی",
-            "usa",
-            "united states",
-            "washington",
-            "pentagon",
-            "trump",
-            "بنتاگون",
-        ],
-    },
-    "israel": {
-        "title_fa": "اسرائیل",
-        "keywords": [
-            "اسرائیل",
-            "تل‌آویو",
-            "تل اویو",
-            "israel",
-            "tel aviv",
-            "idf",
-        ],
-    },
-    "russia": {
-        "title_fa": "روسیه",
-        "keywords": ["روسیه", "مسکو", "پوتین", "russia", "moscow", "putin"],
-    },
-    "china": {
-        "title_fa": "چین",
-        "keywords": ["چین", "پکن", "china", "beijing", "xi jinping"],
-    },
-    "saudi": {
-        "title_fa": "عربستان",
-        "keywords": [
-            "عربستان",
-            "سعودی",
-            "ریاض",
-            "saudi",
-            "riyadh",
-            "skywasp",
-        ],
-    },
-    "hormuz": {
-        "title_fa": "تنگه هرمز",
-        "keywords": [
-            "تنگه هرمز",
-            "هرمز",
-            "خلیج فارس",
-            "strait of hormuz",
-            "hormuz",
-            "persian gulf",
-        ],
-    },
-}
+from src.situation.actors import (
+    actors_public_schema,
+    ensure_actor_schema,
+    load_actors_map,
+    match_actors,
+    observe_actors,
+)
+from src.situation.relations import (
+    aggregate_pair_stances,
+    ensure_relation_schema,
+    persist_analysis_relations,
+    relations_public_schema,
+    score_news_relations,
+    stance_to_kind,
+)
+
+# Lazy back-compat for modules that still import ACTORS
+def __getattr__(name: str):
+    if name == "ACTORS":
+        return load_actors_map()
+    raise AttributeError(name)
+
 
 ESCALATION_TERMS = [
     "جنگ",
@@ -147,12 +98,8 @@ def _blob(row: dict[str, Any]) -> str:
     return "\n".join(str(p) for p in parts if p).lower()
 
 
-def _match_actors(text: str) -> list[str]:
-    hit = []
-    for aid, meta in ACTORS.items():
-        if any(k.lower() in text for k in meta["keywords"]):
-            hit.append(aid)
-    return hit
+def _match_actors(text: str, actors: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    return match_actors(text, actors)
 
 
 def _escalation_hits(text: str) -> int:
@@ -168,6 +115,10 @@ def _label_weight(label: str) -> float:
         "likely_false": 0.25,
         "false": 0.15,
     }.get((label or "").lower(), 0.5)
+
+
+def _label_conf(label: str) -> float:
+    return _label_weight(label)
 
 
 def _item_tension(row: dict[str, Any], actors: list[str], esc: int) -> float:
@@ -229,6 +180,9 @@ def _load_rows(*, days: int = 30) -> list[dict[str, Any]]:
 
 
 def build_situation_report(*, days: int = 14) -> dict[str, Any]:
+    ensure_actor_schema()
+    ensure_relation_schema()
+    actors_catalog = load_actors_map()
     rows = _load_rows(days=max(days, 7))
     now = _utcnow()
     window_start = now - timedelta(days=days)
@@ -237,24 +191,41 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     actor_heat: dict[str, float] = defaultdict(float)
     actor_count: dict[str, int] = defaultdict(int)
     pair_weight: dict[tuple[str, str], float] = defaultdict(float)
+    window_relation_rows: list[dict[str, Any]] = []
     tensions: list[float] = []
-
     for row in rows:
         ts = _parse_ts(row.get("created_at"))
         text = _blob(row)
-        actors = _match_actors(text)
+        actors = _match_actors(text, actors_catalog)
         esc = _escalation_hits(text)
         tension = _item_tension(row, actors, esc)
+        conf = _label_conf(str(row.get("label") or ""))
+        pair_scores = score_news_relations(
+            actors=actors,
+            text=text,
+            item_tension=tension,
+            label_conf=conf,
+        )
+        # Persist bilateral scores on the news schema
+        try:
+            persist_analysis_relations(
+                int(row["analysis_id"]),
+                pair_scores,
+                created_at=str(row.get("created_at") or now.isoformat()),
+            )
+        except Exception:
+            pass
+
         in_window = (ts is None) or (ts >= window_start)
         if in_window:
             tensions.append(tension)
             for a in actors:
                 actor_heat[a] += tension
                 actor_count[a] += 1
-            for i, a in enumerate(actors):
-                for b in actors[i + 1 :]:
-                    pair = tuple(sorted((a, b)))
-                    pair_weight[pair] += tension
+            for rel in pair_scores:
+                pair = (rel["actor_a"], rel["actor_b"])
+                pair_weight[pair] += abs(float(rel["score"])) + float(rel["tension"]) * 0.35
+                window_relation_rows.append(rel)
 
         enriched.append(
             {
@@ -269,9 +240,14 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "actors": actors,
                 "escalation_terms": esc,
                 "item_tension": round(tension, 1),
+                "relations": pair_scores,
                 "in_window": in_window,
             }
         )
+
+    # Persist who appeared in this window (no double-count on every API hit)
+    observe_actors(dict(actor_count))
+    pair_stances = aggregate_pair_stances(window_relation_rows)
 
     if tensions:
         # Emphasize recent items (first ones are newest)
@@ -281,15 +257,22 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     else:
         escalation_pct = 0.0
 
+    # Only actors that appeared in this window (auto from news)
     actors_out = []
-    for aid, meta in ACTORS.items():
-        count = actor_count.get(aid, 0)
+    for aid, count in actor_count.items():
+        meta = actors_catalog.get(aid) or {}
         heat = actor_heat.get(aid, 0.0)
         avg = (heat / count) if count else 0.0
         actors_out.append(
             {
                 "id": aid,
-                "title_fa": meta["title_fa"],
+                "title_fa": meta.get("title_fa") or aid,
+                "title_en": meta.get("title_en") or "",
+                "flag": meta.get("flag", ""),
+                "flag_code": meta.get("flag_code", ""),
+                "kind": meta.get("kind", "state"),
+                "region": meta.get("region", "other"),
+                "source": meta.get("source", "seed"),
                 "mentions": count,
                 "heat": round(avg, 1),
                 "level": (
@@ -306,15 +289,26 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     actors_out.sort(key=lambda x: (-x["heat"], -x["mentions"]))
 
     relations = []
-    for (a, b), w in sorted(pair_weight.items(), key=lambda kv: -kv[1])[:12]:
+    for key, agg in sorted(
+        pair_stances.items(),
+        key=lambda kv: (-abs(kv[1]["score"]), -kv[1]["tension"]),
+    )[:18]:
+        a, b = key
         relations.append(
             {
                 "a": a,
                 "b": b,
-                "a_fa": ACTORS[a]["title_fa"],
-                "b_fa": ACTORS[b]["title_fa"],
-                "raw": round(w, 1),
-                "weight": 0.0,
+                "a_fa": (actors_catalog.get(a) or {}).get("title_fa", a),
+                "b_fa": (actors_catalog.get(b) or {}).get("title_fa", b),
+                "raw": round(pair_weight.get(key, 0), 1),
+                "weight": abs(agg["score"]),
+                "score": agg["score"],
+                "tension": agg["tension"],
+                "stance": agg["stance"],
+                "color": agg["color"],
+                "kind": stance_to_kind(agg["stance"]),
+                "events": agg["events"],
+                "polarity": agg["polarity"],
             }
         )
     if relations:
@@ -334,16 +328,16 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
 
     if escalation_pct >= 70:
         band = "critical"
-        band_fa = "بالا — نشانه‌های تنش جدی در اخبار بررسی‌شده"
+        band_fa = "جنگ — خبرهای تنش‌زا خیلی زیاد شده"
     elif escalation_pct >= 45:
         band = "elevated"
-        band_fa = "متوسط رو به بالا — پیگیری نزدیک لازم است"
+        band_fa = "تنش — خبرهای تنش‌زا بیشتر از حد عادی است"
     elif escalation_pct >= 25:
         band = "watch"
-        band_fa = "متوسط — نویز و ادعاهای متضاد زیاد است"
+        band_fa = "عادی — خبرها معمولی‌اند، سیگنال قوی نیست"
     else:
         band = "calm"
-        band_fa = "پایین تا متوسط — سیگنال جنگی قوی در پنجرهٔ فعلی نیست"
+        band_fa = "صلح — خبر جنگی جدی دیده نمی‌شود"
 
     hormuz_actor = next((a for a in actors_out if a["id"] == "hormuz"), None)
     hormuz_items = [e for e in timeline if "hormuz" in (e.get("actors") or [])]
@@ -354,14 +348,16 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "summary_fa": (
             hormuz_items[0]["summary_fa"]
             if hormuz_items
-            else "بدون اشارهٔ معنادار در این بازه"
+            else "خبری دربارهٔ هرمز در این بازه نبود"
         ),
     }
 
     drivers_out = []
     for e in drivers:
         actor_names = [
-            ACTORS[a]["title_fa"] for a in (e.get("actors") or []) if a in ACTORS
+            (actors_catalog.get(a) or {}).get("title_fa", a)
+            for a in (e.get("actors") or [])
+            if a in actors_catalog
         ]
         drivers_out.append(
             {
@@ -411,9 +407,11 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         enriched,
         actor_heat=dict(actor_heat),
         actor_count=dict(actor_count),
+        actors_catalog=actors_catalog,
+        pair_stances=pair_stances,
     )
 
-    # Prefer neural edge strengths for the relations strip
+    # Prefer neural edge strengths for the relations strip (many-to-many)
     neural_relations = []
     for e in graph.get("edges") or []:
         neural_relations.append(
@@ -426,10 +424,17 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "weight": e.get("strength", e.get("match", 0)),
                 "match": e.get("match"),
                 "kind": e.get("kind"),
+                "mode": e.get("mode", "direct"),
+                "stance": e.get("stance"),
+                "color": e.get("color"),
+                "score": e.get("relation_score"),
+                "tension": e.get("tension"),
+                "polarity": e.get("polarity"),
+                "events": e.get("events"),
             }
         )
     if neural_relations:
-        relations = neural_relations[:12]
+        relations = neural_relations[:18]
 
     briefing_preview = None
     try:
@@ -484,6 +489,8 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "actors": [
             {**a, "name_fa": a["title_fa"], "score": a["heat"]} for a in actors_out
         ],
+        "actor_schema": actors_public_schema(),
+        "relation_schema": relations_public_schema(),
         "relations": relations,
         "graph": graph,
         "briefing": briefing_preview,

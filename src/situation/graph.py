@@ -4,39 +4,12 @@ import math
 from collections import defaultdict
 from typing import Any
 
-from src.situation.engine import ACTORS
-
-# Lexicons for edge polarity (conflict vs cooperation / logistics)
-CONFLICT_MARKERS = (
-    "جنگ",
-    "حمله",
-    "موشک",
-    "تهدید",
-    "تنش",
-    "تحریم",
-    "تهاجم",
-    "انفجار",
-    "بمباران",
-    "درگیری",
-    "strike",
-    "attack",
-    "missile",
-    "war",
-    "sanction",
-    "escalation",
-)
-COOP_MARKERS = (
-    "گفتگو",
-    "مذاکره",
-    "توافق",
-    "همکاری",
-    "صلح",
-    "دیپلماسی",
-    "ceasefire",
-    "talks",
-    "deal",
-    "alliance",
-    "cooperation",
+from src.situation.actors import load_actors_map
+from src.situation.relations import (
+    CONFLICT_MARKERS,
+    COOP_MARKERS,
+    stance_color,
+    stance_to_kind,
 )
 
 
@@ -61,35 +34,53 @@ def _label_conf(label: str) -> float:
     }.get((label or "").lower(), 0.5)
 
 
+def _edge_kind(pol_w: float) -> str:
+    if pol_w < -0.15:
+        return "conflict"
+    if pol_w > 0.15:
+        return "cooperation"
+    if abs(pol_w) < 0.05:
+        return "neutral"
+    return "entangled"
+
+
+def _pair_key(a: str, b: str) -> tuple[str, str]:
+    return tuple(sorted((a, b)))  # type: ignore[return-value]
+
+
 def build_neural_graph(
     enriched: list[dict[str, Any]],
     *,
     actor_heat: dict[str, float],
     actor_count: dict[str, int],
+    actors_catalog: dict[str, dict[str, Any]] | None = None,
+    pair_stances: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
-    Match-engine graph: actors as neurons, co-occurrence analyses as synapses.
-    Edge strength blends tension, trust, recency, and shared-event overlap.
+    Many-to-many match graph: actors as neurons.
+    Edge color/stance comes from persisted bilateral news scores when available.
     """
-    # Per-pair accumulators
+    actors_meta = actors_catalog or load_actors_map()
+    stances = pair_stances or {}
     raw_w: dict[tuple[str, str], float] = defaultdict(float)
     polarity_acc: dict[tuple[str, str], float] = defaultdict(float)
     conf_acc: dict[tuple[str, str], float] = defaultdict(float)
     event_ids: dict[tuple[str, str], list[int]] = defaultdict(list)
     shared_sets: dict[str, set[int]] = defaultdict(set)
+    actor_pol: dict[str, float] = defaultdict(float)
+    actor_pol_w: dict[str, float] = defaultdict(float)
 
     synapses: list[dict[str, Any]] = []
 
     for idx, item in enumerate(enriched):
         if not item.get("in_window"):
             continue
-        actors = [a for a in (item.get("actors") or []) if a in ACTORS]
-        if len(actors) < 2:
+        actors = [a for a in (item.get("actors") or []) if a in actors_meta]
+        if not actors:
             continue
         aid = int(item.get("analysis_id") or 0)
         tension = float(item.get("item_tension") or 0)
         conf = _label_conf(str(item.get("label") or ""))
-        # Recency: first items are newest
         recency = 1.0 / (1.0 + idx * 0.12)
         blob = " ".join(
             [
@@ -98,26 +89,52 @@ def build_neural_graph(
             ]
         )
         pol = _polarity(blob)
-        pulse = tension * conf * recency
+        pulse = max(0.05, tension * conf * recency)
+        rel_by_pair = {
+            _pair_key(r["actor_a"], r["actor_b"]): r
+            for r in (item.get("relations") or [])
+        }
 
         for a in actors:
-            shared_sets[a].add(aid)
+            if aid:
+                shared_sets[a].add(aid)
+            actor_pol[a] += pol * pulse
+            actor_pol_w[a] += pulse
 
+        # Complete clique inside each multi-actor event (many-to-many direct)
+        if len(actors) < 2:
+            continue
         for i, a in enumerate(actors):
             for b in actors[i + 1 :]:
-                pair = tuple(sorted((a, b)))
+                pair = _pair_key(a, b)
+                rel = rel_by_pair.get(pair) or {}
+                pair_pol = float(rel.get("polarity") if rel else pol)
+                pair_tension = float(rel.get("tension") if rel else tension)
                 raw_w[pair] += pulse
-                polarity_acc[pair] += pol * pulse
+                polarity_acc[pair] += pair_pol * pulse
                 conf_acc[pair] += conf * pulse
                 if aid:
                     event_ids[pair].append(aid)
+                syn_stance = rel.get("stance") or (
+                    "negative"
+                    if pair_pol < -0.15
+                    else "positive"
+                    if pair_pol > 0.15
+                    else "mixed"
+                    if abs(pair_pol) >= 0.05
+                    else "neutral"
+                )
                 synapses.append(
                     {
                         "a": pair[0],
                         "b": pair[1],
                         "analysis_id": aid,
-                        "tension": round(tension, 1),
-                        "polarity": round(pol, 2),
+                        "tension": round(pair_tension, 1),
+                        "polarity": round(pair_pol, 2),
+                        "score": rel.get("score"),
+                        "stance": syn_stance,
+                        "color": rel.get("color") or stance_color(syn_stance),
+                        "kind": stance_to_kind(syn_stance),
                         "confidence": round(conf, 2),
                         "recency": round(recency, 3),
                         "title": (item.get("summary_fa") or "")[:100],
@@ -125,7 +142,6 @@ def build_neural_graph(
                     }
                 )
 
-    # Jaccard overlap boost between actor event sets
     def jaccard(a: str, b: str) -> float:
         sa, sb = shared_sets.get(a, set()), shared_sets.get(b, set())
         if not sa or not sb:
@@ -134,75 +150,209 @@ def build_neural_graph(
         union = len(sa | sb) or 1
         return inter / union
 
-    edges: list[dict[str, Any]] = []
+    def actor_avg_pol(aid: str) -> float:
+        w = actor_pol_w.get(aid) or 0.0
+        return (actor_pol.get(aid, 0.0) / w) if w else 0.0
+
+    def actor_heat_avg(aid: str) -> float:
+        mentions = actor_count.get(aid, 0) or 0
+        if mentions <= 0:
+            return 0.0
+        return float(actor_heat.get(aid, 0.0)) / mentions
+
+    edges_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _apply_stance(edge: dict[str, Any], pair: tuple[str, str]) -> None:
+        agg = stances.get(pair)
+        if not agg:
+            kind = edge.get("kind") or "neutral"
+            edge["stance"] = {
+                "conflict": "negative",
+                "cooperation": "positive",
+                "entangled": "mixed",
+                "neutral": "neutral",
+            }.get(kind, "neutral")
+            edge["color"] = stance_color(edge["stance"])
+            edge["relation_score"] = round(float(edge.get("polarity") or 0) * 100, 1)
+            edge["tension"] = round(abs(float(edge.get("polarity") or 0)) * 50, 1)
+            return
+        edge["stance"] = agg["stance"]
+        edge["color"] = agg["color"]
+        edge["kind"] = stance_to_kind(agg["stance"])
+        edge["relation_score"] = agg["score"]
+        edge["tension"] = agg["tension"]
+        edge["polarity"] = agg["polarity"]
+        edge["events"] = max(edge.get("events") or 0, agg.get("events") or 0)
+
+    # 1) Direct co-occurrence edges
     for pair, w in raw_w.items():
         a, b = pair
         jac = jaccard(a, b)
-        # Neural match score 0..100
         match = min(100.0, (w * 0.55) + (jac * 40.0) + (min(w, 30) * 0.2))
         pol_w = polarity_acc[pair] / (w or 1.0)
         conf_w = conf_acc[pair] / (w or 1.0)
-        kind = (
-            "conflict"
-            if pol_w < -0.15
-            else "cooperation"
-            if pol_w > 0.15
-            else "entangled"
-        )
-        edges.append(
-            {
+        edge = {
+            "source": a,
+            "target": b,
+            "source_fa": actors_meta[a]["title_fa"],
+            "target_fa": actors_meta[b]["title_fa"],
+            "weight": round(w, 2),
+            "match": round(match, 1),
+            "polarity": round(pol_w, 3),
+            "confidence": round(conf_w, 3),
+            "jaccard": round(jac, 3),
+            "kind": _edge_kind(pol_w),
+            "events": len(set(event_ids[pair])),
+            "mode": "direct",
+        }
+        _apply_stance(edge, pair)
+        edges_by_pair[pair] = edge
+
+    active = [aid for aid, n in actor_count.items() if n > 0 and aid in actors_meta]
+    # Field mesh only among top actors — avoids complete-graph spaghetti
+    top_active = sorted(active, key=lambda a: (-actor_count.get(a, 0), -actor_heat.get(a, 0)))[:10]
+    top_set = set(top_active)
+
+    # Neighbor index for bridges
+    neighbors: dict[str, set[str]] = defaultdict(set)
+    for a, b in edges_by_pair:
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+
+    # 2) Bridge + 3) Field — many-to-many without forcing every weak pair
+    for i, a in enumerate(active):
+        for b in active[i + 1 :]:
+            pair = _pair_key(a, b)
+            if pair in edges_by_pair:
+                continue
+
+            common = neighbors[a] & neighbors[b]
+            bridge_match = 0.0
+            if common:
+                strengths = []
+                for c in common:
+                    e1 = edges_by_pair.get(_pair_key(a, c))
+                    e2 = edges_by_pair.get(_pair_key(b, c))
+                    if e1 and e2:
+                        strengths.append(min(e1["match"], e2["match"]))
+                if strengths:
+                    bridge_match = (sum(strengths) / len(strengths)) * 0.62
+
+            ha, hb = actor_heat_avg(a), actor_heat_avg(b)
+            pa, pb = actor_avg_pol(a), actor_avg_pol(b)
+            jac = jaccard(a, b)
+            field_match = min(
+                72.0,
+                (math.sqrt(max(ha, 0.0) * max(hb, 0.0)) * 0.55)
+                + (abs(pa * pb) * 18.0)
+                + (jac * 28.0)
+                + (min(actor_count.get(a, 0), actor_count.get(b, 0)) * 3.0),
+            ) * 0.55
+
+            # Require real signal: bridge, shared events, or both in top cohort
+            allow_field = (
+                jac > 0
+                or (a in top_set and b in top_set and field_match >= 16)
+            )
+
+            if bridge_match >= field_match and bridge_match >= 18:
+                match = bridge_match
+                mode = "bridge"
+                pol_w = (pa + pb) / 2.0
+            elif allow_field and field_match >= 16:
+                match = field_match
+                mode = "field"
+                pol_w = (pa + pb) / 2.0
+            else:
+                continue
+
+            edge = {
                 "source": a,
                 "target": b,
-                "source_fa": ACTORS[a]["title_fa"],
-                "target_fa": ACTORS[b]["title_fa"],
-                "weight": round(w, 2),
+                "source_fa": actors_meta[a]["title_fa"],
+                "target_fa": actors_meta[b]["title_fa"],
+                "weight": round(match * 0.35, 2),
                 "match": round(match, 1),
                 "polarity": round(pol_w, 3),
-                "confidence": round(conf_w, 3),
+                "confidence": round(
+                    min(
+                        1.0,
+                        0.35
+                        + 0.15 * len(common)
+                        + 0.2 * jac
+                        + 0.1 * min(actor_count.get(a, 0), actor_count.get(b, 0)),
+                    ),
+                    3,
+                ),
                 "jaccard": round(jac, 3),
-                "kind": kind,
-                "events": len(set(event_ids[pair])),
+                "kind": _edge_kind(pol_w),
+                "events": len(shared_sets.get(a, set()) & shared_sets.get(b, set())),
+                "mode": mode,
             }
-        )
+            _apply_stance(edge, pair)
+            edges_by_pair[pair] = edge
+
+    edges = list(edges_by_pair.values())
+
+    # Orient every edge: hotter / more-mentioned actor → other (فشار/توجه)
+    for e in edges:
+        a, b = e["source"], e["target"]
+        score_a = actor_heat_avg(a) * 0.7 + actor_count.get(a, 0) * 3.0
+        score_b = actor_heat_avg(b) * 0.7 + actor_count.get(b, 0) * 3.0
+        if score_b > score_a:
+            a, b = b, a
+        e["source"] = a
+        e["target"] = b
+        e["source_fa"] = actors_meta[a]["title_fa"]
+        e["target_fa"] = actors_meta[b]["title_fa"]
+        e["directed"] = True
 
     if edges:
         mx = max(e["match"] for e in edges) or 1.0
         for e in edges:
-            e["strength"] = round(100.0 * e["match"] / mx, 1)
-    edges.sort(key=lambda e: -e["match"])
+            # Keep direct edges visually dominant
+            scale = 1.0 if e["mode"] == "direct" else 0.82 if e["mode"] == "bridge" else 0.7
+            e["strength"] = round(100.0 * e["match"] / mx * scale, 1)
+    edges.sort(key=lambda e: (-(1 if e["mode"] == "direct" else 0), -e["match"]))
 
-    # Nodes with activation = normalized heat + degree centrality
-    degree = defaultdict(float)
+    degree: dict[str, float] = defaultdict(float)
     for e in edges:
         degree[e["source"]] += e["match"]
         degree[e["target"]] += e["match"]
 
     nodes = []
-    for aid, meta in ACTORS.items():
-        mentions = actor_count.get(aid, 0)
+    # Auto board: only actors that appeared in this news window
+    for aid, mentions in actor_count.items():
+        if mentions <= 0:
+            continue
+        meta = actors_meta.get(aid) or {"title_fa": aid, "flag": "•", "flag_code": ""}
         heat = actor_heat.get(aid, 0.0)
         avg = (heat / mentions) if mentions else 0.0
         activation = min(100.0, avg * 0.65 + min(40.0, degree[aid] * 0.35))
         nodes.append(
             {
                 "id": aid,
-                "label": meta["title_fa"],
+                "label": meta.get("title_fa") or aid,
+                "flag": meta.get("flag", ""),
+                "flag_code": meta.get("flag_code", ""),
+                "kind": meta.get("kind", "state"),
+                "region": meta.get("region", "other"),
                 "mentions": mentions,
                 "heat": round(avg, 1),
                 "activation": round(activation, 1),
                 "degree": round(degree[aid], 1),
-                "group": _cluster_hint(aid),
+                "group": meta.get("region") or _cluster_hint(aid),
             }
         )
     nodes.sort(key=lambda n: -n["activation"])
 
-    # Simple communities via greedy seed on strongest edges
     communities = _greedy_communities(nodes, edges)
-
-    # Layout seeds (circle + small jitter by group) for client force sim
     layout = _seed_layout(nodes)
 
-    # Top matches for UI callouts
+    # UI callouts: prefer direct many-to-many links
+    direct_first = [e for e in edges if e["mode"] == "direct"] + [
+        e for e in edges if e["mode"] != "direct"
+    ]
     top_matches = [
         {
             "a": e["source_fa"],
@@ -210,8 +360,9 @@ def build_neural_graph(
             "match": e["match"],
             "kind": e["kind"],
             "events": e["events"],
+            "mode": e["mode"],
         }
-        for e in edges[:6]
+        for e in direct_first[:8]
     ]
 
     return {
@@ -224,6 +375,9 @@ def build_neural_graph(
         "stats": {
             "nodes_active": sum(1 for n in nodes if n["mentions"] > 0),
             "edges": len(edges),
+            "edges_direct": sum(1 for e in edges if e["mode"] == "direct"),
+            "edges_bridge": sum(1 for e in edges if e["mode"] == "bridge"),
+            "edges_field": sum(1 for e in edges if e["mode"] == "field"),
             "synapses": len(synapses),
             "mean_match": round(
                 sum(e["match"] for e in edges) / len(edges), 1
@@ -235,12 +389,16 @@ def build_neural_graph(
 
 
 def _cluster_hint(aid: str) -> str:
-    if aid in {"iran", "hormuz", "saudi"}:
+    if aid in {"iran", "hormuz", "saudi", "uae", "qatar", "iraq", "houthis"}:
         return "gulf"
     if aid in {"usa", "israel"}:
         return "west"
     if aid in {"russia", "china"}:
         return "east"
+    if aid in {"turkey", "syria", "lebanon"}:
+        return "levant"
+    if aid in {"pakistan"}:
+        return "south"
     return "other"
 
 
@@ -270,6 +428,7 @@ def _greedy_communities(
             continue
         buckets[find(n["id"])].append(n["id"])
 
+    labels = {n["id"]: n.get("label") or n["id"] for n in nodes}
     out = []
     for i, (_root, members) in enumerate(buckets.items()):
         if len(members) < 2:
@@ -278,7 +437,7 @@ def _greedy_communities(
             {
                 "id": f"c{i}",
                 "members": members,
-                "members_fa": [ACTORS[m]["title_fa"] for m in members],
+                "members_fa": [labels.get(m, m) for m in members],
                 "size": len(members),
             }
         )
@@ -287,18 +446,42 @@ def _greedy_communities(
 
 
 def _seed_layout(nodes: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
-    group_angle = {"gulf": -0.4, "west": 1.8, "east": 3.6, "other": 5.0}
+    # Prefer fixed geo seeds; unknown / new actors fan out on a ring
+    fixed = {
+        "usa": {"x": 0.10, "y": 0.18},
+        "russia": {"x": 0.38, "y": 0.10},
+        "china": {"x": 0.88, "y": 0.14},
+        "turkey": {"x": 0.28, "y": 0.32},
+        "syria": {"x": 0.36, "y": 0.48},
+        "lebanon": {"x": 0.26, "y": 0.58},
+        "israel": {"x": 0.34, "y": 0.72},
+        "iraq": {"x": 0.50, "y": 0.42},
+        "saudi": {"x": 0.56, "y": 0.78},
+        "qatar": {"x": 0.64, "y": 0.62},
+        "uae": {"x": 0.70, "y": 0.74},
+        "hormuz": {"x": 0.72, "y": 0.52},
+        "iran": {"x": 0.78, "y": 0.28},
+        "pakistan": {"x": 0.90, "y": 0.40},
+        "houthis": {"x": 0.62, "y": 0.88},
+        "ukraine": {"x": 0.48, "y": 0.22},
+        "poland": {"x": 0.42, "y": 0.28},
+        "germany": {"x": 0.32, "y": 0.20},
+        "france": {"x": 0.24, "y": 0.24},
+        "uk": {"x": 0.16, "y": 0.28},
+        "egypt": {"x": 0.44, "y": 0.66},
+        "palestine": {"x": 0.40, "y": 0.78},
+        "north_korea": {"x": 0.92, "y": 0.26},
+        "spain": {"x": 0.20, "y": 0.40},
+    }
     layout: dict[str, dict[str, float]] = {}
-    by_group: dict[str, list[str]] = defaultdict(list)
+    unknown = [n for n in nodes if n["id"] not in fixed]
+    for i, n in enumerate(unknown):
+        ang = (i / max(1, len(unknown))) * 6.2832
+        layout[n["id"]] = {
+            "x": 0.5 + 0.32 * math.cos(ang),
+            "y": 0.5 + 0.30 * math.sin(ang),
+        }
     for n in nodes:
-        by_group[n["group"]].append(n["id"])
-    for g, ids in by_group.items():
-        base = group_angle.get(g, 0.0)
-        for i, nid in enumerate(ids):
-            ang = base + (i - (len(ids) - 1) / 2) * 0.35
-            r = 0.55 + (0.08 * (i % 3))
-            layout[nid] = {
-                "x": 0.5 + r * 0.38 * math.cos(ang),
-                "y": 0.5 + r * 0.38 * math.sin(ang),
-            }
+        if n["id"] in fixed:
+            layout[n["id"]] = fixed[n["id"]]
     return layout

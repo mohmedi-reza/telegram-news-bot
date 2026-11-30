@@ -56,31 +56,32 @@ class TrustNewsBot:
         )
 
     def send_situation_link(self, chat_id: str) -> None:
-        url = (self.settings.miniapp_url or "").strip()
+        deep = self.tg.situation_deep_link()
+        https = self.tg.situation_https_url()
+        url = deep or https
         if not url:
             self.tg.send_message(
                 chat_id,
                 "Situation Board هنوز پیکربندی نشده.\n"
-                "ادمین باید <code>MINIAPP_URL</code> (آدرس HTTPS عمومی) را در .env بگذارد "
-                "و سرور را با <code>python -m src.main serve-miniapp</code> بالا بیاورد.\n\n"
-                "در BotFather هم می‌توانی همان URL را به‌عنوان Mini App ثبت کنی "
-                "(مثلاً <code>t.me/YourBot/situation</code>).",
+                "ادمین باید <code>MINIAPP_URL</code> را بگذارد و در BotFather "
+                "با <code>/newapp</code> مینی‌اپ را ثبت کند "
+                "(مثلاً <code>t.me/trust_news_bot/situation</code>).",
                 disable_preview=True,
             )
             return
-        # Channels can't use web_app buttons; deep-link / direct URL works for Mini Apps.
-        deep = url.rstrip("/")
-        markup = {
-            "inline_keyboard": [
-                [{"text": "باز کردن Situation Board", "url": deep}],
-            ]
-        }
+        # Prefer deep link so Telegram opens it as Mini App (web_app ok in private chats)
+        rows: list[list[dict]] = []
+        if https and chat_id and not str(chat_id).startswith("@"):
+            rows.append(
+                [{"text": "باز کردن Situation Board", "web_app": {"url": https}}]
+            )
+        rows.append([{"text": "لینک Situation Board", "url": url}])
         self.tg.send_message(
             chat_id,
             "📊 <b>Situation Board</b>\n"
             "شاخص تنش، بازیگران، پیوندها و تایم‌لاین از روی خبرهای راستی‌آزمایی‌شده:",
             disable_preview=True,
-            reply_markup=markup,
+            reply_markup={"inline_keyboard": rows},
         )
 
     def send_archived(self, chat_id: str, *, limit: int = 3) -> int:

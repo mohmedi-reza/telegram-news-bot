@@ -2,109 +2,198 @@
 <html lang="fa" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Trust News — Neural Situation</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#F2F2F7" />
+  <meta name="color-scheme" content="light" />
+  <title>Trust News — تابلوی وضعیت</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./assets/app.css?v=apple2" />
 </head>
 <body>
-  <div class="atmosphere" aria-hidden="true">
-    <div class="orb orb-a"></div>
-    <div class="orb orb-b"></div>
-    <div class="grid-fade"></div>
-  </div>
-
-  <main class="shell">
-    <header class="hero">
-      <div class="hero-copy">
+  <div class="app">
+    <header class="topbar">
+      <div class="brand-block">
         <p class="brand">Trust News</p>
-        <h1>Neural Situation</h1>
-        <p class="lede" id="lede">شبکهٔ زندهٔ پیوند بازیگران از خبرهای راستی‌آزمایی‌شده</p>
-        <div class="hero-metrics">
-          <div class="metric">
-            <span class="metric-label">تنش</span>
-            <span class="metric-value" id="pct">—</span>
+        <h1 id="viewTitle">وضعیت</h1>
+      </div>
+      <div class="top-metrics" id="topMetrics" data-band="watch">
+        <div class="tm tm-status" id="tmStatus" data-band="watch">
+          <div class="tm-ico" aria-hidden="true">
+            <svg class="ico" data-for="calm" viewBox="0 0 32 32" fill="none">
+              <circle class="ring" cx="16" cy="16" r="11" stroke="currentColor" stroke-width="1.5" opacity=".35"/>
+              <path class="leaf" d="M16 22c0-7 5-11 10-12-1 7-5 11-10 12Z" fill="currentColor" opacity=".9"/>
+              <path d="M16 22c0-7-5-11-10-12 1 7 5 11 10 12Z" fill="currentColor" opacity=".55"/>
+              <path d="M16 22V12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+            <svg class="ico" data-for="watch" viewBox="0 0 32 32" fill="none">
+              <circle cx="16" cy="16" r="3.2" fill="currentColor"/>
+              <circle class="radar" cx="16" cy="16" r="8" stroke="currentColor" stroke-width="1.4" opacity=".55"/>
+              <circle class="radar-2" cx="16" cy="16" r="12" stroke="currentColor" stroke-width="1.2" opacity=".3" stroke-dasharray="6 5"/>
+            </svg>
+            <svg class="ico" data-for="elevated" viewBox="0 0 32 32" fill="none">
+              <path class="wave" d="M4 20c2.5-3 5-3 7.5 0s5 3 7.5 0 5-3 7.5 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <path class="wave-2" d="M4 14c2.5-3 5-3 7.5 0s5 3 7.5 0 5-3 7.5 0" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".55"/>
+              <path d="M16 7v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="16" cy="5.5" r="1.4" fill="currentColor"/>
+            </svg>
+            <svg class="ico" data-for="critical" viewBox="0 0 32 32" fill="none">
+              <path class="bolt" d="M18 3 9 17h7l-2 12 11-16h-7l2-10Z" fill="currentColor"/>
+            </svg>
           </div>
-          <div class="metric">
-            <span class="metric-label">سطح</span>
-            <span class="metric-value sm" id="band">…</span>
-          </div>
-          <div class="metric">
-            <span class="metric-label">Match</span>
-            <span class="metric-value sm" id="matchMean">—</span>
+          <div class="tm-copy">
+            <span>وضعیت</span>
+            <strong id="band">—</strong>
           </div>
         </div>
-        <div class="window-switch" id="windows">
-          <button data-days="7" class="active">۷ روز</button>
-          <button data-days="14">۱۴ روز</button>
-          <button data-days="30">۳۰ روز</button>
+        <div class="tm tm-num">
+          <span>تنش</span>
+          <strong id="pct">—</strong>
+        </div>
+        <div class="tm tm-num">
+          <span>رابطه</span>
+          <strong id="matchMean">—</strong>
         </div>
       </div>
-      <div class="graph-stage">
-        <canvas id="neural" width="720" height="520" aria-label="گراف عصبی روابط"></canvas>
-        <div class="graph-legend">
-          <span class="lg conflict">ستیز</span>
-          <span class="lg entangled">درهم‌تنیده</span>
-          <span class="lg coop">همگرایی</span>
-        </div>
-        <p class="graph-hint" id="graphHint">در حال ساخت سیناپس‌ها…</p>
+      <div class="window-switch" id="windows" role="tablist" aria-label="بازه زمانی">
+        <button type="button" data-days="7" class="active">۷ روز</button>
+        <button type="button" data-days="14">۱۴ روز</button>
+        <button type="button" data-days="30">۳۰ روز</button>
       </div>
     </header>
 
-    <section class="briefing panel" id="briefingPanel">
-      <div class="panel-head">
-        <h2>تحلیل هوش مصنوعی · ۲۴ ساعت</h2>
-        <span class="chip" id="briefChip">—</span>
-      </div>
-      <h3 id="briefHeadline">در حال آماده‌سازی…</h3>
-      <p class="narrative" id="briefNarrative"></p>
-      <div class="brief-grid">
-        <div>
-          <h4>جابه‌جایی‌ها</h4>
-          <ul id="briefShifts"></ul>
+    <main class="views">
+      <section class="view is-active" data-view="status" id="view-status">
+        <article class="panel briefing">
+          <div class="panel-head">
+            <h2>تحلیل ۲۴ ساعت</h2>
+            <span class="chip" id="briefChip">—</span>
+          </div>
+          <div class="panel-body">
+            <h3 id="briefHeadline">—</h3>
+            <p class="narrative" id="briefNarrative"></p>
+            <div class="two-col">
+              <div>
+                <h4>تغییرهای مهم</h4>
+                <ul id="briefShifts"></ul>
+              </div>
+              <div>
+                <h4>روابط مهم</h4>
+                <ul id="briefLinks"></ul>
+              </div>
+            </div>
+            <p class="risk" id="briefRisk"></p>
+          </div>
+        </article>
+      </section>
+
+      <section class="view" data-view="graph" id="view-graph" hidden>
+        <div class="panel stage">
+          <div class="stage-toolbar">
+            <div class="toolbar-row">
+              <div class="filters" id="kindFilters">
+                <button type="button" data-kind="all" class="active">همه</button>
+                <button type="button" data-kind="conflict">منفی</button>
+                <button type="button" data-kind="entangled">زرد</button>
+                <button type="button" data-kind="cooperation">مثبت</button>
+                <button type="button" data-kind="neutral">خنثی</button>
+              </div>
+            </div>
+            <div class="toolbar-row">
+              <div class="filters actors-filter" id="actorFilters"></div>
+            </div>
+            <div class="toolbar-row meta">
+              <label class="strength">
+                حداقل قدرت
+                <input type="range" id="minStrength" min="0" max="80" value="0" step="5" />
+                <span id="minStrengthVal">0</span>
+              </label>
+              <p class="graph-status" id="graphHint">…</p>
+            </div>
+          </div>
+
+          <div class="graph-board">
+            <aside class="actor-legend" id="actorLegend"></aside>
+            <div class="graph-wrap">
+              <canvas id="neural" aria-label="گراف روابط بازیگران"></canvas>
+              <div class="edge-legend">
+                <span class="lg conflict">قرمز · منفی</span>
+                <span class="lg coop">سبز · مثبت</span>
+                <span class="lg entangled">زرد · مختلط</span>
+                <span class="lg neutral">خاکستری · خنثی</span>
+              </div>
+            </div>
+          </div>
         </div>
-        <div>
-          <h4>پیوندهای داغ</h4>
-          <ul id="briefLinks"></ul>
+      </section>
+
+      <section class="view" data-view="relations" id="view-relations" hidden>
+        <div class="side-stack">
+          <article class="panel">
+            <div class="panel-head">
+              <h2>قوی‌ترین روابط</h2>
+              <span class="chip" id="synapseChip">۰</span>
+            </div>
+            <div class="panel-body match-list" id="matches"></div>
+          </article>
+          <article class="panel">
+            <div class="panel-head">
+              <h2>هرمز و محرک‌ها</h2>
+            </div>
+            <div class="panel-body">
+              <div class="hormuz" id="hormuz"></div>
+              <div class="drivers" id="drivers"></div>
+            </div>
+          </article>
         </div>
-      </div>
-      <p class="risk" id="briefRisk"></p>
-    </section>
+      </section>
 
-    <section class="matches panel">
-      <div class="panel-head">
-        <h2>موتور تطبیق روابط</h2>
-        <span class="chip" id="synapseChip">۰ سیناپس</span>
-      </div>
-      <div class="match-list" id="matches"></div>
-    </section>
-
-    <section class="split">
-      <article class="panel">
-        <h2>بازیگران فعال</h2>
-        <div class="actors" id="actors"></div>
-      </article>
-      <article class="panel">
-        <h2>تنگه هرمز</h2>
-        <div class="hormuz" id="hormuz"></div>
-        <h2 class="sub">محرک‌ها</h2>
-        <div class="drivers" id="drivers"></div>
-      </article>
-    </section>
-
-    <section class="panel">
-      <h2>تایم‌لاین راستی‌آزمایی</h2>
-      <div class="timeline" id="timeline"></div>
-    </section>
+      <section class="view" data-view="timeline" id="view-timeline" hidden>
+        <article class="panel timeline-panel">
+          <div class="panel-head">
+            <h2>تایم‌لاین</h2>
+          </div>
+          <div class="timeline panel-body" id="timeline"></div>
+        </article>
+      </section>
+    </main>
 
     <p class="disclaimer" id="disclaimer"></p>
-    <footer class="foot">Trust News · ایندکس نسبی از شواهد راستی‌آزمایی‌شده · نه پیش‌بینی قطعی جنگ</footer>
-  </main>
+    <footer class="foot">Trust News · شواهد راستی‌آزمایی‌شده · نه پیش‌بینی قطعی جنگ</footer>
+  </div>
 
-  <script src="./assets/graph.js"></script>
-  <script src="./assets/app.js"></script>
+  <nav class="dock" id="dock" aria-label="ناوبری">
+    <div class="dock-inner">
+      <button type="button" class="dock-item active" data-view="status">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M4 11.5 12 4l8 7.5V20a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1v-8.5Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="dock-label">وضعیت</span>
+      </button>
+      <button type="button" class="dock-item" data-view="graph">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><circle cx="7" cy="12" r="2.2" fill="currentColor"/><circle cx="17" cy="7" r="2.2" fill="currentColor"/><circle cx="17" cy="17" r="2.2" fill="currentColor"/><path d="M9 11.2 15 8.2M9 12.8l6 3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dock-label">گراف</span>
+      </button>
+      <button type="button" class="dock-item" data-view="relations">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M8.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM15.5 20a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" stroke-width="1.7"/><path d="M11.2 9.8 14.3 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dock-label">روابط</span>
+      </button>
+      <button type="button" class="dock-item" data-view="timeline">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="15" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M8 3v3M16 3v3M4 10h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dock-label">تایم‌لاین</span>
+      </button>
+    </div>
+  </nav>
+
+  <script src="./assets/graph.js?v=apple2"></script>
+  <script src="./assets/app.js?v=apple2"></script>
 </body>
 </html>

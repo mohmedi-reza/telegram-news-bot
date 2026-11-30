@@ -142,6 +142,43 @@ CREATE TABLE IF NOT EXISTS situation_briefings (
 
 CREATE INDEX IF NOT EXISTS idx_briefings_created
   ON situation_briefings(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS situation_actors (
+  id TEXT PRIMARY KEY,
+  title_fa TEXT NOT NULL,
+  title_en TEXT NOT NULL DEFAULT '',
+  flag_code TEXT NOT NULL DEFAULT '',
+  flag_emoji TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'state',
+  region TEXT NOT NULL DEFAULT 'other',
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  source TEXT NOT NULL DEFAULT 'seed',
+  active INTEGER NOT NULL DEFAULT 0,
+  mention_count INTEGER NOT NULL DEFAULT 0,
+  first_seen_at TEXT,
+  last_seen_at TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_situation_actors_active ON situation_actors(active);
+CREATE INDEX IF NOT EXISTS idx_situation_actors_mentions ON situation_actors(mention_count);
+
+CREATE TABLE IF NOT EXISTS analysis_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+  actor_a TEXT NOT NULL,
+  actor_b TEXT NOT NULL,
+  stance TEXT NOT NULL,
+  score REAL NOT NULL DEFAULT 0,
+  tension REAL NOT NULL DEFAULT 0,
+  polarity REAL NOT NULL DEFAULT 0,
+  context_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  UNIQUE(analysis_id, actor_a, actor_b)
+);
+CREATE INDEX IF NOT EXISTS idx_analysis_relations_analysis
+  ON analysis_relations(analysis_id);
+CREATE INDEX IF NOT EXISTS idx_analysis_relations_pair
+  ON analysis_relations(actor_a, actor_b);
 """
 
 

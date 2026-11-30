@@ -4,23 +4,35 @@
     tg.ready();
     tg.expand();
     try {
-      tg.setHeaderColor("#071018");
-      tg.setBackgroundColor("#071018");
+      tg.setHeaderColor("#F2F2F7");
+      tg.setBackgroundColor("#F2F2F7");
     } catch (_) {}
   }
 
   let days = 7;
+  let rawData = null;
+  const selectedActors = new Set();
+  let kind = "all";
+  let minStrength = 0;
+
   const graph = new window.TrustNeuralGraph(document.getElementById("neural"));
 
+  const VIEW_TITLES = {
+    status: "وضعیت",
+    graph: "گراف",
+    relations: "روابط",
+    timeline: "تایم‌لاین",
+  };
+
   const el = {
+    topMetrics: document.getElementById("topMetrics"),
+    tmStatus: document.getElementById("tmStatus"),
     pct: document.getElementById("pct"),
     band: document.getElementById("band"),
     matchMean: document.getElementById("matchMean"),
-    lede: document.getElementById("lede"),
     graphHint: document.getElementById("graphHint"),
     synapseChip: document.getElementById("synapseChip"),
     matches: document.getElementById("matches"),
-    actors: document.getElementById("actors"),
     hormuz: document.getElementById("hormuz"),
     drivers: document.getElementById("drivers"),
     timeline: document.getElementById("timeline"),
@@ -31,19 +43,73 @@
     briefShifts: document.getElementById("briefShifts"),
     briefLinks: document.getElementById("briefLinks"),
     briefRisk: document.getElementById("briefRisk"),
+    actorFilters: document.getElementById("actorFilters"),
+    actorLegend: document.getElementById("actorLegend"),
+    minStrength: document.getElementById("minStrength"),
+    minStrengthVal: document.getElementById("minStrengthVal"),
+    viewTitle: document.getElementById("viewTitle"),
+    dock: document.getElementById("dock"),
   };
 
+  function setView(name) {
+    const views = document.querySelectorAll(".view");
+    for (const v of views) {
+      const on = v.dataset.view === name;
+      v.classList.toggle("is-active", on);
+      v.hidden = !on;
+    }
+    if (el.dock) {
+      for (const btn of el.dock.querySelectorAll(".dock-item")) {
+        btn.classList.toggle("active", btn.dataset.view === name);
+      }
+    }
+    if (el.viewTitle) el.viewTitle.textContent = VIEW_TITLES[name] || name;
+    if (name === "graph") {
+      requestAnimationFrame(() => {
+        try {
+          graph.resize();
+        } catch (_) {}
+      });
+    }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  if (el.dock) {
+    el.dock.addEventListener("click", (e) => {
+      const btn = e.target.closest(".dock-item[data-view]");
+      if (!btn) return;
+      setView(btn.dataset.view);
+    });
+  }
+
+  // Short plain labels: everyone should get these at a glance
   const bandFa = {
-    calm: "آرام",
-    watch: "تحت‌نظر",
-    elevated: "بالا",
-    critical: "بحرانی",
+    calm: "صلح",
+    watch: "عادی",
+    elevated: "تنش",
+    critical: "جنگ",
   };
   const kindFa = {
-    conflict: "ستیز",
-    cooperation: "همگرایی",
-    entangled: "درهم‌تنیده",
+    conflict: "منفی",
+    cooperation: "مثبت",
+    entangled: "زرد",
+    neutral: "خنثی",
   };
+  const stanceFa = {
+    negative: "منفی",
+    positive: "مثبت",
+    mixed: "زرد",
+    neutral: "خنثی",
+  };
+
+  function flagHtml(node) {
+    const code = (node.flag_code || node.flagCode || "").toLowerCase();
+    // Any ISO2 code loads automatically — actors appear from news without a whitelist
+    if (code && /^[a-z]{2}$/.test(code)) {
+      return `<img src="https://flagcdn.com/w40/${code}.png" alt="" width="18" height="14" loading="lazy" />`;
+    }
+    return `<span class="emoji">${esc(node.flag || "•")}</span>`;
+  }
 
   document.getElementById("windows").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-days]");
@@ -55,6 +121,22 @@
     load();
   });
 
+  document.getElementById("kindFilters").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-kind]");
+    if (!btn) return;
+    kind = btn.dataset.kind;
+    for (const b of btn.parentElement.querySelectorAll("button")) {
+      b.classList.toggle("active", b === btn);
+    }
+    refreshGraph();
+  });
+
+  el.minStrength.addEventListener("input", () => {
+    minStrength = Number(el.minStrength.value);
+    el.minStrengthVal.textContent = String(minStrength);
+    refreshGraph();
+  });
+
   function authHeaders() {
     const h = {};
     const initData = tg?.initData || "";
@@ -63,8 +145,8 @@
   }
 
   async function fetchSituation() {
-    // Prefer live API (local FastAPI); fall back to static GitHub Pages JSON
     const tries = [
+      `/api/situation?days=${days}&dev=1`,
       `/api/situation?days=${days}`,
       `./data/situation-${days}.json`,
       `./data/situation-7.json`,
@@ -85,82 +167,166 @@
     throw lastErr || new Error("no data");
   }
 
+  async function fetchBriefingFallback() {
+    const tries = [`/api/briefing?dev=1`, `./data/briefing.json`];
+    for (const url of tries) {
+      try {
+        const res = await fetch(url, {
+          headers: url.startsWith("/api/") ? authHeaders() : {},
+          cache: "no-store",
+        });
+        if (!res.ok) continue;
+        return await res.json();
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async function load() {
     try {
-      const data = await fetchSituation();
-      render(data);
-      if (!data.briefing) {
-        fetch("./data/briefing.json", { cache: "no-store" })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((b) => b && renderBriefing(b))
-          .catch(() => {});
+      rawData = await fetchSituation();
+      if (!rawData.briefing) {
+        const b = await fetchBriefingFallback();
+        if (b) rawData.briefing = b;
       }
+      render(rawData);
     } catch (err) {
       el.band.textContent = "خطا";
-      el.lede.textContent = String(err.message || err);
+      if (el.tmStatus) el.tmStatus.dataset.band = "watch";
+      if (el.graphHint) el.graphHint.textContent = String(err.message || err);
     }
+  }
+
+  function refreshGraph() {
+    if (!rawData?.graph) return;
+    graph.setFilters({
+      kind,
+      actors: selectedActors.size ? new Set(selectedActors) : null,
+      minStrength,
+    });
+    graph.applyFilters();
+    const stats = rawData.graph.stats || {};
+    if (el.graphHint) {
+      el.graphHint.textContent = `${graph.nodes.length} کشور · ${graph.edges.length} رابطه`;
+    }
+    if (el.synapseChip) {
+      el.synapseChip.textContent = `${stats.synapses || 0} سیناپس`;
+    }
+    renderLegend(rawData.graph);
+    renderMatches(rawData);
+  }
+
+  function renderActorFilters(graphData) {
+    const nodes = (graphData.nodes || []).filter((n) => (n.mentions || 0) > 0);
+    el.actorFilters.innerHTML = nodes
+      .map((n) => {
+        const on = selectedActors.size === 0 || selectedActors.has(n.id);
+        return `<button type="button" data-actor="${escAttr(n.id)}" class="${on && selectedActors.has(n.id) ? "active" : ""}">${flagHtml(n)} ${esc(n.label)}</button>`;
+      })
+      .join("");
+    el.actorFilters.onclick = (e) => {
+      const btn = e.target.closest("button[data-actor]");
+      if (!btn) return;
+      const id = btn.dataset.actor;
+      if (selectedActors.has(id)) selectedActors.delete(id);
+      else selectedActors.add(id);
+      // update active styles
+      for (const b of el.actorFilters.querySelectorAll("button")) {
+        b.classList.toggle("active", selectedActors.has(b.dataset.actor));
+      }
+      refreshGraph();
+    };
+  }
+
+  function renderLegend(graphData) {
+    const nodes = [...(graphData.nodes || [])]
+      .filter((n) => (n.mentions || 0) > 0)
+      .sort((a, b) => (b.activation || 0) - (a.activation || 0));
+    const rows = nodes
+      .map((n) => {
+        const dim =
+          selectedActors.size > 0 && !selectedActors.has(n.id) ? "dim" : "";
+        return `<div class="row ${dim}">${flagHtml(n)}<span>${esc(n.label)}</span><span class="heat">${Math.round(n.heat || 0)}</span></div>`;
+      })
+      .join("");
+    if (el.actorLegend) {
+      el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${rows || `<div class="row dim">هنوز بازیگری از خبرها نیست</div>`}`;
+    }
+  }
+
+  function renderMatches(data) {
+    const g = data.graph || {};
+    let edges = [...(g.edges || [])];
+    if (kind !== "all") edges = edges.filter((e) => e.kind === kind);
+    if (minStrength) edges = edges.filter((e) => (e.strength || e.match || 0) >= minStrength);
+    if (selectedActors.size) {
+      edges = edges.filter(
+        (e) => selectedActors.has(e.source) || selectedActors.has(e.target)
+      );
+    }
+    edges = edges.slice(0, 12);
+
+    const nodeById = Object.fromEntries((g.nodes || []).map((n) => [n.id, n]));
+    const modeFa = { direct: "مستقیم", bridge: "با واسطه", field: "زمینه" };
+
+    el.matches.innerHTML =
+      edges
+        .map((m) => {
+          const a = nodeById[m.source] || { label: m.source_fa, flag_code: "" };
+          const b = nodeById[m.target] || { label: m.target_fa, flag_code: "" };
+          const match = Math.round(m.strength || m.match || 0);
+          const relScore = Math.round(m.relation_score ?? m.score ?? 0);
+          const tension = Math.round(m.tension || 0);
+          const mode = modeFa[m.mode] || modeFa.direct;
+          const stance = stanceFa[m.stance] || kindFa[m.kind] || "";
+          return `
+          <div class="match-row">
+            <div>
+              <div class="match-pair">${flagHtml(a)} ${esc(a.label || m.source_fa)} <span style="opacity:.55">→</span> ${flagHtml(b)} ${esc(b.label || m.target_fa)}</div>
+              <div class="match-meta">
+                <span class="pill ${m.kind || "entangled"}">${stance}</span>
+                <span>امتیاز ${relScore > 0 ? "+" : ""}${relScore}</span>
+                <span>تنش ${tension}</span>
+                <span>${mode}</span>
+              </div>
+            </div>
+            <div class="match-meta">
+              <strong>${match}</strong>
+              <div class="bar ${m.kind || ""}" data-color="${m.color || ""}"><i style="width:${Math.min(100, Math.max(absScore(relScore), match))}%"></i></div>
+            </div>
+          </div>`;
+        })
+        .join("") || `<div class="item">با این فیلتر رابطه‌ای نیست</div>`;
+  }
+
+  function absScore(n) {
+    return Math.min(100, Math.abs(Number(n) || 0));
   }
 
   function render(data) {
     const score = Math.round(Number(data.escalation_pct ?? 0));
-    const band = data.band || "watch";
+    const band = ["calm", "watch", "elevated", "critical"].includes(data.band)
+      ? data.band
+      : "watch";
     el.pct.textContent = `${score}٪`;
-    el.band.textContent = bandFa[band] || data.band_fa || band;
+    el.band.textContent = bandFa[band] || band;
+    if (el.tmStatus) el.tmStatus.dataset.band = band;
+    if (el.topMetrics) el.topMetrics.dataset.band = band;
     el.disclaimer.textContent = data.disclaimer_fa || data.disclaimer || "";
 
     const g = data.graph || {};
     const stats = g.stats || {};
     el.matchMean.textContent =
       stats.mean_match != null ? `${Math.round(stats.mean_match)}` : "—";
-    el.synapseChip.textContent = `${stats.synapses || 0} سیناپس · ${stats.edges || 0} یال`;
-    el.graphHint.textContent = `${stats.nodes_active || 0} گره فعال · موتور تطبیق روی شواهد واقعی`;
 
-    if (g.nodes) graph.setData(g);
-
-    el.matches.innerHTML = (g.top_matches || data.relations || [])
-      .slice(0, 8)
-      .map((m) => {
-        const a = m.a || m.a_fa || m.source_fa;
-        const b = m.b || m.b_fa || m.target_fa;
-        const match = Math.round(m.match || m.weight || 0);
-        const kind = m.kind || "entangled";
-        return `
-        <div class="match-row">
-          <div>
-            <div class="match-pair">${esc(a)} ↔ ${esc(b)}</div>
-            <div class="match-meta">
-              <span class="pill ${kind}">${kindFa[kind] || kind}</span>
-              <span>${m.events != null ? m.events + " رویداد" : ""}</span>
-            </div>
-          </div>
-          <div class="match-meta">
-            <strong>${match}</strong>
-            <div class="bar"><i style="width:${Math.min(100, match)}%"></i></div>
-          </div>
-        </div>`;
-      })
-      .join("") || `<div class="item">هنوز پیوند کافی برای تطبیق نیست</div>`;
-
-    el.actors.innerHTML = (data.actors || [])
-      .filter((a) => (a.mentions || 0) > 0)
-      .slice(0, 8)
-      .map(
-        (a) => `
-      <div class="actor">
-        <div>
-          <strong>${esc(a.name_fa || a.title_fa || a.id)}</strong>
-          <div class="sub">${a.mentions || 0} اشاره</div>
-        </div>
-        <span class="pill ${a.level || "watch"}">${bandFa[a.level] || ""}</span>
-        <strong>${Math.round(a.heat || a.score || 0)}</strong>
-      </div>`
-      )
-      .join("") || `<div class="item">دادهٔ بازیگر نیست</div>`;
+    renderActorFilters(g);
+    renderLegend(g);
+    graph.setData(g).then(() => refreshGraph());
 
     const hz = data.hormuz || {};
     el.hormuz.innerHTML = `
       <span class="pill ${hz.level || "calm"}">${bandFa[hz.level] || "—"}</span>
-      <div style="margin-top:8px">${esc(hz.summary_fa || "بدون اشارهٔ معنادار")}</div>
+      <div style="margin-top:8px">${esc(hz.summary_fa || "خبری دربارهٔ هرمز نبود")}</div>
       <div class="sub" style="margin-top:6px">${hz.mentions || 0} اشاره</div>`;
 
     el.drivers.innerHTML = (data.drivers || [])
@@ -178,7 +344,7 @@
       .join("") || `<div class="item">—</div>`;
 
     el.timeline.innerHTML = (data.timeline || [])
-      .slice(0, 16)
+      .slice(0, 12)
       .map((t) => {
         const when = t.ts ? new Date(t.ts).toLocaleString("fa-IR") : "";
         const link = t.telegram_url
@@ -218,11 +384,9 @@
     el.briefLinks.innerHTML = (b.hot_links_fa || [])
       .map((s) => {
         if (typeof s === "string") return `<li>${esc(s)}</li>`;
-        const pair = s.pair || s.link || "";
-        const why = s.why || s.reason || "";
-        return `<li><strong>${esc(pair)}</strong> — ${esc(why)}</li>`;
+        return `<li><strong>${esc(s.pair || "")}</strong> — ${esc(s.why || "")}</li>`;
       })
-      .join("") || "<li>پیوند داغی نیست</li>";
+      .join("") || "<li>رابطهٔ مهمی نیست</li>";
   }
 
   function esc(s) {

@@ -433,21 +433,25 @@ class TelegramClient:
             body["reply_markup"] = reply_markup
         return self._request("sendMessage", data=body)
 
-    def situation_open_url(self) -> str | None:
-        """HTTPS Mini App URL or t.me deep link for channel buttons."""
+    def situation_https_url(self) -> str | None:
         url = (self.settings.miniapp_url or "").strip()
-        if url:
-            return url.rstrip("/")
-        me = None
+        return url.rstrip("/") if url else None
+
+    def situation_deep_link(self) -> str | None:
+        """t.me/<bot>/<short_name> — opens as Mini App when registered in BotFather."""
+        short = (self.settings.miniapp_short_name or "situation").strip() or "situation"
         try:
             me = self.get_me()
         except Exception:
-            return None
+            me = None
         username = (me or {}).get("username")
-        short = (self.settings.miniapp_short_name or "situation").strip() or "situation"
         if username:
             return f"https://t.me/{username}/{short}"
         return None
+
+    def situation_open_url(self) -> str | None:
+        """Prefer deep link for channel buttons; fall back to HTTPS Pages URL."""
+        return self.situation_deep_link() or self.situation_https_url()
 
     def situation_keyboard(self) -> dict | None:
         open_url = self.situation_open_url()
@@ -455,12 +459,13 @@ class TelegramClient:
             return None
         return {
             "inline_keyboard": [
-                [{"text": "Neural Situation Board", "url": open_url}],
+                [{"text": "📊 باز کردن Situation Board", "url": open_url}],
             ]
         }
 
     def set_chat_menu_button(self) -> bool:
-        open_url = (self.settings.miniapp_url or "").strip()
+        # Menu button requires direct HTTPS web_app URL (not t.me deep link)
+        open_url = self.situation_https_url()
         if not open_url:
             return False
         self._request(
@@ -469,7 +474,7 @@ class TelegramClient:
                 "menu_button": {
                     "type": "web_app",
                     "text": "Situation",
-                    "web_app": {"url": open_url.rstrip("/")},
+                    "web_app": {"url": open_url},
                 }
             },
         )
@@ -495,10 +500,10 @@ class TelegramClient:
         kb = self.situation_keyboard()
         open_url = self.situation_open_url() or ""
         text = (
-            "<b>Trust News · Neural Situation</b>\n\n"
-            "گراف زندهٔ پیوند بازیگران + تطبیق سیناپسی روابط "
-            "و تحلیل هوش مصنوعی هر ۲۴ ساعت، از روی خبرهای راستی‌آزمایی‌شده.\n\n"
-            f"{_a(open_url, 'باز کردن Situation Board') if open_url else 'MINIAPP_URL را تنظیم کنید.'}"
+            "<b>Trust News · Situation Board</b>\n\n"
+            "تابلوی وضعیت زنده: تنش، گراف روابط کشورها (سبز/قرمز/زرد)، "
+            "و تحلیل هوش مصنوعی — از خبرهای راستی‌آزمایی‌شده کانال.\n\n"
+            f"{_a(open_url, 'باز کردن Situation Board') if open_url else 'MINIAPP_URL / Mini App در BotFather را تنظیم کنید.'}"
         )
         resp = self.send_message(
             self.settings.dest_channel,

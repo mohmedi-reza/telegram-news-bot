@@ -68,6 +68,24 @@ def create_app() -> FastAPI:
         report["auth_ok"] = True
         return report
 
+    @app.get("/api/actors")
+    def actors(
+        active_only: bool = Query(False),
+        dev: bool = Query(False),
+        authorization: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None),
+    ) -> dict:
+        """Actor registry: seed gazetteer + auto-activated from news."""
+        _auth(authorization, x_telegram_init_data, dev)
+        from src.situation.actors import actors_public_schema, load_actors_map
+
+        catalog = load_actors_map(include_inactive=not active_only)
+        items = list(catalog.values())
+        if active_only:
+            items = [a for a in items if a.get("active") or a.get("mention_count", 0) > 0]
+        items.sort(key=lambda a: (-int(a.get("mention_count") or 0), a.get("title_fa") or ""))
+        return {"schema": actors_public_schema(), "actors": items, "count": len(items)}
+
     @app.get("/api/briefing")
     def briefing(
         refresh: bool = Query(False),
