@@ -23,15 +23,6 @@ LABEL_FA = {
     "opinion": "نظر / تحلیل",
 }
 
-LABEL_ICON = {
-    "verified": "🟢",
-    "likely_true": "🟢",
-    "unverified": "🟡",
-    "likely_false": "🟠",
-    "false": "🔴",
-    "opinion": "⚪",
-}
-
 CAPTION_LIMIT = 1020
 MESSAGE_LIMIT = 3900
 DIVIDER = "────────"
