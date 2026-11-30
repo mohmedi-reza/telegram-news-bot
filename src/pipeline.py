@@ -12,9 +12,6 @@ from src.telegram.publisher import TelegramClient
 
 logger = logging.getLogger(__name__)
 
-PUBLISHABLE = {"verified", "likely_true"}
-
-
 def analyze_post(
     post: NewsPost,
     *,
@@ -23,46 +20,18 @@ def analyze_post(
 ) -> AnalysisResult:
     plan, evidence, queries, planner_model = analyzer.plan_and_gather(post)
     verdict, checker_model = analyzer.analyze(post, evidence, plan=plan)
-    should_publish = (
-        verdict.label in PUBLISHABLE
-        and max(verdict.confidence, verdict.score) >= settings.min_confidence
-    )
+    # Always publish every completed fact-check (verified or not).
+    # Label/score/reasons stay in the normal post body — nothing is skipped.
     return AnalysisResult(
         post=post,
         evidence=evidence,
         verdict=verdict,
         model_used=f"{planner_model}|{checker_model}",
-        should_publish=should_publish,
+        should_publish=True,
         search_queries=queries,
         core_claim_en=plan.core_claim_en,
         claim_atoms=plan.claim_atoms,
     )
-
-
-def _should_defer_decision(
-    result: AnalysisResult,
-    *,
-    settings: Settings,
-    attempts: int,
-) -> bool:
-    """
-    Keep weak/uncertain items in the queue instead of finalizing too early.
-    Only defer unverified/opinion with thin evidence; clear falsehoods finalize.
-    """
-    if result.should_publish:
-        return False
-    max_retries = max(1, int(settings.max_evidence_retries))
-    if attempts >= max_retries:
-        return False
-    label = result.verdict.label
-    if label in {"false", "likely_false"}:
-        return False
-    min_ev = max(1, int(settings.min_evidence_for_final))
-    if len(result.evidence) < min_ev and label in {"unverified", "opinion"}:
-        return True
-    if len(result.evidence) < 2 and max(result.verdict.score, result.verdict.confidence) < settings.min_confidence:
-        return True
-    return False
 
 
 def ingest_new_posts(
@@ -133,9 +102,9 @@ def resolve_queue(
             result = analyze_post(post, settings=settings, analyzer=analyzer)
             results.append(result)
 
-            status = "published" if result.should_publish else f"skipped:{result.verdict.label}"
+            status = "published"
             if dry_run:
-                status = f"dry_run:{status}"
+                status = f"dry_run:{result.verdict.label}"
                 logger.info(
                     "[dry-run] %s score=%s label=%s evidence=%s",
                     post.url,
@@ -145,34 +114,15 @@ def resolve_queue(
                 )
                 continue
 
-            # Thin evidence → wait and retry later (do NOT spam admin / finalize)
-            if _should_defer_decision(result, settings=settings, attempts=attempts):
-                reason = (
-                    f"deferred:thin_evidence evid={len(result.evidence)} "
-                    f"score={result.verdict.score} attempt={attempts + 1}"
-                )
-                logger.info("Deferring decision (will retry): %s — %s", post.url, reason)
-                queue.mark_failed(key, reason)
-                continue
-
-            if result.should_publish:
-                if tg is None:
-                    raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
-                tg.publish_verdict(result)
-                logger.info("Published %s", post.url)
-                if tg:
-                    tg.notify_admin_published(result)
-            else:
-                # Final reject after enough evidence/retries — silent (no admin spam)
-                logger.info(
-                    "Final skip %s (%s / score=%s evid=%s)",
-                    post.url,
-                    result.verdict.label,
-                    result.verdict.score,
-                    len(result.evidence),
-                )
-                if tg:
-                    tg.notify_admin_result(result)
+            if tg is None:
+                raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
+            tg.publish_verdict(result)
+            logger.info(
+                "Published %s (%s / score=%s)",
+                post.url,
+                result.verdict.label,
+                result.verdict.score,
+            )
 
             store.mark(
                 post.source_id,
@@ -181,13 +131,6 @@ def resolve_queue(
                 confidence=result.verdict.confidence,
             )
             queue.mark_done(key, result_status=status)
-            if not result.should_publish:
-                try:
-                    from src.subscribers import ArchiveStore
-
-                    ArchiveStore().add(result)
-                except Exception:
-                    logger.exception("DB analysis save failed for %s", post.url)
         except Exception as exc:
             logger.exception("Queue item failed (will retry later): %s", post.url)
             if not dry_run:
