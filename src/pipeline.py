@@ -138,6 +138,14 @@ def resolve_queue(
                     confidence=result.verdict.confidence,
                 )
                 queue.mark_done(key, result_status=status)
+                # Published path saves via publisher; skipped still need DB archive
+                if not result.should_publish:
+                    try:
+                        from src.subscribers import ArchiveStore
+
+                        ArchiveStore().add(result)
+                    except Exception:
+                        logger.exception("DB analysis save failed for %s", post.url)
             else:
                 # dry-run does not consume the queue
                 pass
@@ -218,6 +226,12 @@ def analyze_recent_posts(
                     status="history_backfill",
                     confidence=result.verdict.confidence,
                 )
+            try:
+                from src.subscribers import ArchiveStore
+
+                ArchiveStore().add(result)
+            except Exception:
+                logger.exception("DB history save failed for %s", post.url)
         except Exception:
             logger.exception("History analyze failed for %s", post.url)
     return results
@@ -227,6 +241,9 @@ def bootstrap_seen(settings: Settings | None = None, *, pages: int = 1) -> int:
     """Mark current posts as seen without analyzing (first-run safety)."""
     settings = settings or Settings()
     store = StateStore()
+    from src.db import get_db
+
+    db = get_db()
     count = 0
     for source in load_sources():
         if not source.enabled or source.type != "telegram_web":
@@ -234,6 +251,7 @@ def bootstrap_seen(settings: Settings | None = None, *, pages: int = 1) -> int:
         posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
         for post in posts:
             if not store.seen(post.source_id, post.post_id):
+                db.upsert_post(post, status="bootstrap")
                 store.mark(post.source_id, post.post_id, status="bootstrap")
                 count += 1
     return count

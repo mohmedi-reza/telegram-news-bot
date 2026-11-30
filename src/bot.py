@@ -144,7 +144,7 @@ class TrustNewsBot:
         sent = 0
         for result in results:
             try:
-                self.archive.add(result)
+                # Analysis already persisted in analyze_recent_posts → SQLite
                 self.tg.deliver_to_chat(chat_id, result)
                 sent += 1
             except Exception:

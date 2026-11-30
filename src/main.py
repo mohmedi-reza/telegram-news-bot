@@ -119,6 +119,29 @@ def cmd_bot(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_setup_channel(_: argparse.Namespace) -> int:
+    """Verify DEST_CHANNEL admin rights, refresh description, print comment/reaction checklist."""
+    settings = Settings()
+    if not settings.has_telegram:
+        print("TELEGRAM_BOT_TOKEN و DEST_CHANNEL لازم است.")
+        return 1
+    tg = TelegramClient(settings)
+    report = tg.setup_dest_channel()
+    print(f"channel: @{report.get('username')} ({report.get('channel_id')})")
+    print(f"title: {report.get('title')}")
+    print(f"bot: @{report.get('bot')} status={report.get('bot_status')} can_post={report.get('can_post')}")
+    print(f"description_updated: {report.get('description_updated')}")
+    print(f"discussion_linked: {report.get('discussion_linked')} linked_chat_id={report.get('linked_chat_id')}")
+    print(f"available_reactions: {report.get('available_reactions')}")
+    print()
+    print("چک‌لیست دستی در تلگرام (یک‌بار):")
+    print(f"- Reactions: {report.get('reactions_ui_hint')}")
+    print(f"- Comments:  {report.get('comments_ui_hint')}")
+    if not report.get("discussion_linked"):
+        print("\n⚠️  گروه بحث هنوز وصل نیست — دکمه Comments زیر پست‌ها ظاهر نمی‌شود.")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Free Telegram news fact-check bot")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -170,6 +193,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     admin = sub.add_parser("admin-bot", help="alias برای bot")
     admin.set_defaults(func=cmd_bot)
+
+    setup = sub.add_parser(
+        "setup-channel",
+        help="تنظیم/بررسی کانال مقصد (ادمین، توضیح، چک‌لیست کامنت و ری‌اکشن)",
+    )
+    setup.set_defaults(func=cmd_setup_channel)
 
     return parser
 

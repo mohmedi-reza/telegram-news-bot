@@ -32,7 +32,7 @@ cp .env.example .env
 ### ۲) کلیدها (همه رایگان)
 
 1. **ربات تلگرام:** [@BotFather](https://t.me/BotFather) → `/newbot` → توکن را در `TELEGRAM_BOT_TOKEN` بگذار.
-2. **کانال مقصد:** کانال بساز، بات را **ادمین** کن (اجازه Post)، سپس `@channel` یا آیدی `-100...` را در `DEST_CHANNEL` بگذار.
+2. **کانال مقصد:** مثلاً `@trust_news_military` — بات را **ادمین** کن (Post + Change info)، `DEST_CHANNEL` را همان بگذار، بعد یک‌بار `python -m src.main setup-channel`. برای **Comments** در تلگرام: Manage → Discussion → ساخت/وصل گروه. برای **Reactions**: Manage → Reactions را روشن کن.
 3. **AI (حداقل یکی):**
    - Groq: [console.groq.com](https://console.groq.com) → `GROQ_API_KEY`
    - یا Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey) → `GEMINI_API_KEY`
@@ -112,7 +112,7 @@ sources.yaml
     ↓
 خواندن t.me/s/channel
     ↓
-فیلتر پست‌های جدید (data/state.json)
+پایگاه داده SQLite (`data/newsbot.db`) — پست‌ها، صف، تحلیل‌ها، مشترکین (اسکیما: `src/schema.sql`)
     ↓
 جستجوی شواهد (ddgs + Google News RSS)
     ↓

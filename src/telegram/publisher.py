@@ -247,6 +247,16 @@ def format_admin_html(result: AnalysisResult) -> str:
     return "\n".join(lines)
 
 
+CHANNEL_DESCRIPTION = (
+    "راستی‌آزمایی خبرهای نظامی توسط Trust News\n"
+    "گزارش‌های تأیید‌شده با منبع و امتیاز اطمینان\n"
+    "برای کامنت، گروه بحث کانال را در تنظیمات تلگرام وصل کنید"
+)
+
+# Emoji reactions allowed by Telegram for bots (subset curated for news)
+DEFAULT_CHANNEL_REACTIONS = ("👍", "👎", "🔥", "💯", "🤔", "🤯", "👏", "❤")
+
+
 class TelegramClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -262,6 +272,123 @@ class TelegramClient:
             if not payload.get("ok"):
                 raise RuntimeError(f"Telegram API error: {payload}")
             return payload
+
+    def get_chat(self, chat_id: str | None = None) -> dict:
+        cid = chat_id or self.settings.dest_channel
+        return self._request("getChat", data={"chat_id": cid})["result"]
+
+    def get_chat_member(self, user_id: int, *, chat_id: str | None = None) -> dict:
+        cid = chat_id or self.settings.dest_channel
+        return self._request(
+            "getChatMember",
+            data={"chat_id": cid, "user_id": user_id},
+        )["result"]
+
+    def get_me(self) -> dict:
+        return self._request("getMe")["result"]
+
+    def set_chat_description(self, description: str, *, chat_id: str | None = None) -> bool:
+        cid = chat_id or self.settings.dest_channel
+        self._request(
+            "setChatDescription",
+            data={"chat_id": cid, "description": description[:255]},
+        )
+        return True
+
+    def set_message_reaction(
+        self,
+        chat_id: str,
+        message_id: int,
+        emoji: str,
+        *,
+        is_big: bool = False,
+    ) -> bool:
+        try:
+            self._request(
+                "setMessageReaction",
+                data={
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "reaction": [{"type": "emoji", "emoji": emoji}],
+                    "is_big": is_big,
+                },
+            )
+            return True
+        except Exception:
+            logger.exception("setMessageReaction failed (%s on %s/%s)", emoji, chat_id, message_id)
+            return False
+
+    @staticmethod
+    def reaction_for_verdict(result: AnalysisResult) -> str:
+        score = _truth_score(result.verdict)
+        label = result.verdict.label
+        if label in {"verified", "likely_true"} and score >= 85:
+            return "🔥"
+        if label in {"verified", "likely_true"}:
+            return "👍"
+        if label in {"false", "likely_false"}:
+            return "👎"
+        return "🤔"
+
+    def setup_dest_channel(self) -> dict:
+        """
+        Verify bot admin rights on DEST_CHANNEL, refresh description,
+        and report comment/reaction readiness.
+        Linking a discussion group (comments) and enabling channel reactions
+        must be done once in Telegram UI by the channel owner.
+        """
+        if not self.settings.dest_channel:
+            raise RuntimeError("DEST_CHANNEL خالی است.")
+
+        me = self.get_me()
+        chat = self.get_chat()
+        member = self.get_chat_member(int(me["id"]))
+        status = member.get("status")
+        can_post = bool(member.get("can_post_messages") or status == "creator")
+        can_edit = bool(member.get("can_change_info") or status == "creator")
+
+        if status not in {"administrator", "creator"} or not can_post:
+            raise RuntimeError(
+                f"بات باید ادمین کانال {self.settings.dest_channel} با اجازه Post باشد "
+                f"(status={status})."
+            )
+
+        desc_ok = False
+        if can_edit:
+            try:
+                self.set_chat_description(CHANNEL_DESCRIPTION)
+                desc_ok = True
+            except Exception as exc:
+                # Identical description is fine
+                if "not modified" in str(exc).lower():
+                    desc_ok = True
+                else:
+                    logger.exception("setChatDescription failed")
+
+        linked = chat.get("linked_chat_id")
+        available = chat.get("available_reactions")
+        report = {
+            "channel_id": chat.get("id"),
+            "username": chat.get("username"),
+            "title": chat.get("title"),
+            "bot": me.get("username"),
+            "bot_status": status,
+            "can_post": can_post,
+            "can_change_info": can_edit,
+            "description_updated": desc_ok,
+            "discussion_linked": bool(linked),
+            "linked_chat_id": linked,
+            "available_reactions": available,
+            "reactions_ui_hint": (
+                "در تلگرام: کانال → Manage → Reactions → روشن کن "
+                f"({', '.join(DEFAULT_CHANNEL_REACTIONS)})"
+            ),
+            "comments_ui_hint": (
+                "در تلگرام: کانال → Manage → Discussion → "
+                "Create/Link a group تا دکمه Comments زیر پست‌ها فعال شود"
+            ),
+        }
+        return report
 
     def send_message(
         self,
@@ -330,7 +457,13 @@ class TelegramClient:
         except Exception:
             return None
 
-    def deliver_to_chat(self, chat_id: str, result: AnalysisResult) -> dict:
+    def deliver_to_chat(
+        self,
+        chat_id: str,
+        result: AnalysisResult,
+        *,
+        react: bool = False,
+    ) -> dict:
         caption = format_main_caption(result)
         analysis = format_trustnews_reply(result)
         if result.post.image_url:
@@ -353,18 +486,25 @@ class TelegramClient:
         except Exception:
             logger.exception("Trust News reply failed; sending standalone")
             self.send_message(chat_id, analysis, disable_preview=True)
+
+        if react and mid is not None:
+            self.set_message_reaction(
+                chat_id, mid, self.reaction_for_verdict(result), is_big=True
+            )
         return main_resp
 
     def publish_verdict(self, result: AnalysisResult) -> dict:
-        # Archive for /start history replay
+        # Archive for /start history replay (SQLite)
         try:
-            from src.subscribers import ArchiveStore, SubscriberStore
+            from src.subscribers import ArchiveStore
 
             ArchiveStore().add(result)
         except Exception:
             logger.exception("Archive save failed")
 
-        main_resp = self.deliver_to_chat(self.settings.dest_channel, result)
+        main_resp = self.deliver_to_chat(
+            self.settings.dest_channel, result, react=True
+        )
 
         # Fan-out to subscribers (skip dest to avoid duplicate)
         try:

@@ -11,6 +11,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES_PATH = ROOT / "sources.yaml"
+DB_PATH = ROOT / "data" / "newsbot.db"
+# Legacy JSON paths (one-time migration into SQLite)
 STATE_PATH = ROOT / "data" / "state.json"
 QUEUE_PATH = ROOT / "data" / "queue.json"
 SUBSCRIBERS_PATH = ROOT / "data" / "subscribers.json"

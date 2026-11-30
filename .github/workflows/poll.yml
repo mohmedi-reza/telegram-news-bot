@@ -14,8 +14,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      # برای آپلود/دانلود آرتیفکت state
-      # (در GitHub Actions پیش‌فرض کافی است)
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Download previous state
+      - name: Download previous SQLite DB
         uses: dawidd6/action-download-artifact@v6
         with:
           name: news-state
@@ -38,15 +36,15 @@ jobs:
           if_no_artifact_found: warn
         continue-on-error: true
 
-      - name: Ensure state + queue files
+      - name: Ensure data dir + DB
         run: |
           mkdir -p data
-          if [ ! -f data/state.json ]; then
-            echo '{"processed":{}}' > data/state.json
-          fi
-          if [ ! -f data/queue.json ]; then
-            echo '{"items":{}}' > data/queue.json
-          fi
+          # Legacy JSON artifacts (if any) are migrated into SQLite on first open.
+          python - <<'PY'
+          from src.db import get_db
+          db = get_db()
+          print(f"db={db.path} has_posts={db.has_any_posts()} queue={db.queue_stats()}")
+          PY
 
       - name: Bootstrap on first run
         env:
@@ -55,10 +53,10 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
-          NEED_BOOTSTRAP=$(python -c "import json; from pathlib import Path; p=Path('data/state.json'); d=json.loads(p.read_text()) if p.exists() else {}; print(0 if (d.get('processed') or {}) else 1)")
+          NEED_BOOTSTRAP=$(python -c "from src.storage import StateStore; print(1 if StateStore().is_empty() else 0)")
           echo "need_bootstrap=$NEED_BOOTSTRAP"
           if [ "$NEED_BOOTSTRAP" = "1" ]; then
-            echo "Empty state — marking current posts as seen (no publish flood)"
+            echo "Empty DB — marking current posts as seen (no publish flood)"
             python -m src.main bootstrap
           fi
 
@@ -99,13 +97,28 @@ jobs:
           python -m src.main resolve --reopen-failed --limit 8 || true
           python -m src.main queue --limit 15
 
-      - name: Upload state + queue
+      - name: Checkpoint SQLite before upload
+        if: always()
+        run: |
+          python - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          p = Path("data/newsbot.db")
+          if p.exists():
+              conn = sqlite3.connect(p)
+              conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+              conn.close()
+              print("checkpointed", p, "size=", p.stat().st_size)
+          else:
+              print("no db file")
+          PY
+
+      - name: Upload SQLite DB
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: news-state
-          path: |
-            data/state.json
-            data/queue.json
+          path: data/newsbot.db
           retention-days: 30
           overwrite: true
+          if-no-files-found: warn
