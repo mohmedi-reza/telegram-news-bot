@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -11,6 +13,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCES_PATH = ROOT / "sources.yaml"
 STATE_PATH = ROOT / "data" / "state.json"
 QUEUE_PATH = ROOT / "data" / "queue.json"
+
+
+def _merged_env() -> dict[str, str]:
+    """os.environ + .env file (so GROQ_API_KEY_2.. are visible)."""
+    file_env = {k: (v or "") for k, v in dotenv_values(ROOT / ".env").items() if k}
+    merged = {**file_env, **{k: str(v) for k, v in dict(__import__("os").environ).items()}}
+    return merged
 
 
 class SourceConfig(BaseModel):
@@ -38,12 +47,37 @@ class Settings(BaseSettings):
     min_confidence: int = 70
     poll_interval_seconds: int = 180
 
+    # Single-key fields kept for backward compatibility
     groq_api_key: str = ""
+    groq_api_keys: str = ""  # comma/newline separated pool
     groq_model: str = "openai/gpt-oss-120b"
     gemini_api_key: str = ""
+    gemini_api_keys: str = ""
     gemini_model: str = "gemini-2.5-flash"
     openrouter_api_key: str = ""
+    openrouter_api_keys: str = ""
     openrouter_model: str = "google/gemma-4-31b-it:free"
+
+    def _key_list(self, base: str, single: str, many: str) -> list[str]:
+        # Lazy import to avoid circular import with src.ai
+        from src.ai.keys import collect_env_keys
+
+        env = _merged_env()
+        env[base] = single or env.get(base, "")
+        env[f"{base}S"] = many or env.get(f"{base}S", "")
+        return collect_env_keys(base, env=env)
+
+    @cached_property
+    def groq_key_list(self) -> list[str]:
+        return self._key_list("GROQ_API_KEY", self.groq_api_key, self.groq_api_keys)
+
+    @cached_property
+    def gemini_key_list(self) -> list[str]:
+        return self._key_list("GEMINI_API_KEY", self.gemini_api_key, self.gemini_api_keys)
+
+    @cached_property
+    def openrouter_key_list(self) -> list[str]:
+        return self._key_list("OPENROUTER_API_KEY", self.openrouter_api_key, self.openrouter_api_keys)
 
     @property
     def has_telegram(self) -> bool:
@@ -51,7 +85,7 @@ class Settings(BaseSettings):
 
     @property
     def has_ai(self) -> bool:
-        return bool(self.groq_api_key or self.gemini_api_key or self.openrouter_api_key)
+        return bool(self.groq_key_list or self.gemini_key_list or self.openrouter_key_list)
 
 
 def load_settings() -> Settings:

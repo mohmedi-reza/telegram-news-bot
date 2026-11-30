@@ -7,6 +7,12 @@ from typing import Any
 
 import httpx
 
+from src.ai.keys import (
+    KeyPool,
+    cooldown_minutes_for_error,
+    is_quota_or_auth_error,
+    key_label,
+)
 from src.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -48,13 +54,21 @@ def _message_text(message: dict[str, Any]) -> str:
 
 
 class LLMClient:
-    """Thin multi-provider chat client optimized for short JSON calls."""
+    """Multi-provider chat client with multi-key failover (5–10 free keys)."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.groq_pool = KeyPool(settings.groq_key_list, name="groq")
+        self.gemini_pool = KeyPool(settings.gemini_key_list, name="gemini")
+        self.openrouter_pool = KeyPool(settings.openrouter_key_list, name="openrouter")
+        if self.groq_pool:
+            logger.info("Groq key pool: %s key(s)", len(self.groq_pool))
+        if self.gemini_pool:
+            logger.info("Gemini key pool: %s key(s)", len(self.gemini_pool))
+        if self.openrouter_pool:
+            logger.info("OpenRouter key pool: %s key(s)", len(self.openrouter_pool))
 
     def _effective_max_tokens(self, max_tokens: int, model: str) -> int:
-        # gpt-oss spends many tokens on hidden reasoning; give headroom for JSON.
         if "gpt-oss" in (model or "").lower() or "oss" in (model or "").lower():
             return max(max_tokens, 2500)
         return max_tokens
@@ -73,50 +87,77 @@ class LLMClient:
         ]
         errors: list[str] = []
 
-        if self.settings.groq_api_key:
+        # 1) Groq key pool
+        for api_key in self.groq_pool.available():
+            model = self.settings.groq_model
             try:
-                model = self.settings.groq_model
                 raw = self._openai_compatible(
                     base_url="https://api.groq.com/openai/v1",
-                    api_key=self.settings.groq_api_key,
+                    api_key=api_key,
                     model=model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=self._effective_max_tokens(max_tokens, model),
                 )
-                return extract_json(raw), f"groq:{model}"
+                return extract_json(raw), f"groq:{model}:{key_label(api_key)}"
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"groq: {exc}")
+                errors.append(f"groq[{key_label(api_key)}]: {exc}")
+                if is_quota_or_auth_error(exc):
+                    self.groq_pool.mark_exhausted(
+                        api_key,
+                        minutes=cooldown_minutes_for_error(exc),
+                        reason=str(exc)[:120],
+                    )
+                    continue
+                # Non-quota error on this key: still try next key
+                continue
 
-        if self.settings.gemini_api_key:
+        # 2) Gemini key pool
+        for api_key in self.gemini_pool.available():
             try:
                 raw = self._gemini(
+                    api_key=api_key,
                     system=system,
                     user=user,
                     temperature=temperature,
                     max_tokens=max_tokens,
                 )
-                return extract_json(raw), f"gemini:{self.settings.gemini_model}"
+                return extract_json(raw), f"gemini:{self.settings.gemini_model}:{key_label(api_key)}"
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"gemini: {exc}")
+                errors.append(f"gemini[{key_label(api_key)}]: {exc}")
+                if is_quota_or_auth_error(exc):
+                    self.gemini_pool.mark_exhausted(
+                        api_key,
+                        minutes=cooldown_minutes_for_error(exc),
+                        reason=str(exc)[:120],
+                    )
+                continue
 
-        if self.settings.openrouter_api_key:
+        # 3) OpenRouter key pool
+        for api_key in self.openrouter_pool.available():
+            model = self.settings.openrouter_model
             try:
-                model = self.settings.openrouter_model
                 raw = self._openai_compatible(
                     base_url="https://openrouter.ai/api/v1",
-                    api_key=self.settings.openrouter_api_key,
+                    api_key=api_key,
                     model=model,
                     messages=messages,
                     temperature=temperature,
                     max_tokens=self._effective_max_tokens(max_tokens, model),
                 )
-                return extract_json(raw), f"openrouter:{model}"
+                return extract_json(raw), f"openrouter:{model}:{key_label(api_key)}"
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"openrouter: {exc}")
+                errors.append(f"openrouter[{key_label(api_key)}]: {exc}")
+                if is_quota_or_auth_error(exc):
+                    self.openrouter_pool.mark_exhausted(
+                        api_key,
+                        minutes=cooldown_minutes_for_error(exc),
+                        reason=str(exc)[:120],
+                    )
+                continue
 
         detail = " | ".join(errors) if errors else "no AI key configured"
-        raise RuntimeError(f"All AI providers failed: {detail}")
+        raise RuntimeError(f"All AI providers/keys failed: {detail}")
 
     def _openai_compatible(
         self,
@@ -142,9 +183,15 @@ class LLMClient:
         with httpx.Client(timeout=120.0) as client:
             resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
             if resp.status_code >= 400:
+                # Quota/auth → raise so pool rotates (don't waste retries on dead key)
+                if is_quota_or_auth_error(
+                    RuntimeError(resp.text),
+                    status_code=resp.status_code,
+                    body=resp.text,
+                ):
+                    resp.raise_for_status()
                 logger.warning("JSON mode rejected (%s); retrying plain", resp.status_code)
                 payload.pop("response_format", None)
-                # Nudge model explicitly
                 payload["messages"] = list(messages) + [
                     {"role": "user", "content": "Return ONLY a valid JSON object."}
                 ]
@@ -154,7 +201,6 @@ class LLMClient:
             msg = data["choices"][0].get("message") or {}
             text = _message_text(msg)
             if not text or "{" not in text:
-                # One more plain retry with higher token budget
                 payload.pop("response_format", None)
                 payload["max_tokens"] = max(max_tokens, 3000)
                 payload["messages"] = list(messages) + [
@@ -168,7 +214,15 @@ class LLMClient:
                 raise ValueError("Empty model response")
             return text
 
-    def _gemini(self, *, system: str, user: str, temperature: float, max_tokens: int) -> str:
+    def _gemini(
+        self,
+        *,
+        api_key: str,
+        system: str,
+        user: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
         model = self.settings.gemini_model
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
@@ -184,7 +238,7 @@ class LLMClient:
             },
         }
         with httpx.Client(timeout=120.0) as client:
-            resp = client.post(url, params={"key": self.settings.gemini_api_key}, json=payload)
+            resp = client.post(url, params={"key": api_key}, json=payload)
             resp.raise_for_status()
             data = resp.json()
             return data["candidates"][0]["content"]["parts"][0]["text"]

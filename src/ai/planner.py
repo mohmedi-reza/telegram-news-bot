@@ -77,7 +77,12 @@ def _heuristic_plan(text: str) -> ClaimPlan:
     )
 
 
-def plan_claims(text: str, *, settings: Settings | None = None) -> tuple[ClaimPlan, str]:
+def plan_claims(
+    text: str,
+    *,
+    settings: Settings | None = None,
+    client: LLMClient | None = None,
+) -> tuple[ClaimPlan, str]:
     """Stage-1 tiny AI call: extract atoms + multilingual search queries."""
     settings = settings or Settings()
     cleaned = _clean_source_text(text)
@@ -105,7 +110,7 @@ Keep every string short. Prefer names + event + place + date cues.
 """
 
     try:
-        client = LLMClient(settings)
+        client = client or LLMClient(settings)
         data, model = client.chat_json(
             system=PLANNER_SYSTEM,
             user=user,

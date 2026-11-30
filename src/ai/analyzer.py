@@ -108,7 +108,7 @@ class AIAnalyzer:
         self.llm = LLMClient(settings)
 
     def plan_and_gather(self, post: NewsPost) -> tuple[ClaimPlan, list[EvidenceItem], list[str], str]:
-        plan, planner_model = plan_claims(post.text, settings=self.settings)
+        plan, planner_model = plan_claims(post.text, settings=self.settings, client=self.llm)
         evidence, queries = gather_evidence(
             post.text,
             queries=plan.queries or None,
