@@ -4,7 +4,8 @@ import logging
 
 from src.ai.analyzer import AIAnalyzer
 from src.config import Settings, SourceConfig, load_sources
-from src.models import AnalysisResult
+from src.models import AnalysisResult, NewsPost
+from src.queue_store import QueueStore
 from src.sources.telegram_web import fetch_latest_posts
 from src.storage import StateStore
 from src.telegram.publisher import TelegramClient
@@ -15,12 +16,11 @@ PUBLISHABLE = {"verified", "likely_true"}
 
 
 def analyze_post(
-    post,
+    post: NewsPost,
     *,
     settings: Settings,
     analyzer: AIAnalyzer,
 ) -> AnalysisResult:
-    # 1) AI plans multilingual queries (low token) → 2) wide search → 3) scored fact-check
     plan, evidence, queries, planner_model = analyzer.plan_and_gather(post)
     verdict, checker_model = analyzer.analyze(post, evidence, plan=plan)
     should_publish = (
@@ -39,6 +39,117 @@ def analyze_post(
     )
 
 
+def ingest_new_posts(
+    settings: Settings | None = None,
+    *,
+    pages: int = 1,
+) -> int:
+    """Fetch sources and put every unseen post into the persistent queue."""
+    settings = settings or Settings()
+    store = StateStore()
+    queue = QueueStore()
+    added = 0
+
+    for source in load_sources():
+        if not source.enabled or source.type != "telegram_web":
+            continue
+        posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
+        # Oldest first into queue so FIFO resolve matches chronology
+        posts = sorted(posts, key=lambda p: p.post_id)
+        newish = [p for p in posts if not store.seen(p.source_id, p.post_id)]
+        logger.info(
+            "Ingest @%s: fetched=%s unseen=%s",
+            source.handle,
+            len(posts),
+            len(newish),
+        )
+        for post in newish:
+            if queue.enqueue(post):
+                added += 1
+                logger.info("Queued %s", post.url)
+    return added
+
+
+def resolve_queue(
+    settings: Settings | None = None,
+    *,
+    limit: int | None = None,
+    dry_run: bool = False,
+    require_ai: bool = True,
+) -> list[AnalysisResult]:
+    """
+    Process pending/failed queue items.
+    On token/search/publish failure the item stays in queue as failed for later retry.
+    """
+    settings = settings or Settings()
+    if require_ai and not settings.has_ai:
+        raise RuntimeError(
+            "کلید AI نیست — صف دست‌نخورده می‌ماند. بعد از شارژ توکن: python -m src.main resolve"
+        )
+
+    store = StateStore()
+    queue = QueueStore()
+    analyzer = AIAnalyzer(settings)
+    tg = TelegramClient(settings) if settings.has_telegram else None
+
+    results: list[AnalysisResult] = []
+    batch = queue.get_open(limit=limit)
+    logger.info("Resolve queue: %s open item(s)", len(batch))
+
+    for key, post, meta in batch:
+        # Skip if somehow already marked processed (e.g. bootstrap race)
+        if store.seen(post.source_id, post.post_id):
+            queue.mark_done(key, result_status="already_processed")
+            continue
+
+        try:
+            result = analyze_post(post, settings=settings, analyzer=analyzer)
+            results.append(result)
+
+            status = "published" if result.should_publish else f"skipped:{result.verdict.label}"
+            if dry_run:
+                status = f"dry_run:{status}"
+                logger.info(
+                    "[dry-run] %s score=%s label=%s",
+                    post.url,
+                    result.verdict.score,
+                    result.verdict.label,
+                )
+            elif result.should_publish:
+                if tg is None:
+                    raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
+                tg.publish_verdict(result)
+                logger.info("Published %s", post.url)
+            else:
+                logger.info(
+                    "Not publishing %s (%s / score=%s)",
+                    post.url,
+                    result.verdict.label,
+                    result.verdict.score,
+                )
+                if tg:
+                    tg.notify_admin_result(result)
+
+            if not dry_run:
+                store.mark(
+                    post.source_id,
+                    post.post_id,
+                    status=status,
+                    confidence=result.verdict.confidence,
+                )
+                queue.mark_done(key, result_status=status)
+            else:
+                # dry-run does not consume the queue
+                pass
+        except Exception as exc:
+            logger.exception("Queue item failed (will retry later): %s", post.url)
+            if not dry_run:
+                queue.mark_failed(key, str(exc))
+
+    queue.prune_done(keep=300)
+    return results
+
+
 def run_once(
     settings: Settings | None = None,
     *,
@@ -46,84 +157,17 @@ def run_once(
     dry_run: bool = False,
     limit: int | None = None,
 ) -> list[AnalysisResult]:
+    """Ingest new source posts into the durable queue, then resolve what we can."""
     settings = settings or Settings()
+    added = ingest_new_posts(settings, pages=pages)
+    logger.info("Ingested %s new queue item(s)", added)
+
+    # Even without AI we still ingest; resolve only if AI is configured
     if not settings.has_ai:
-        raise RuntimeError("حداقل یک کلید AI رایگان لازم است (GROQ / GEMINI / OPENROUTER).")
+        logger.warning("No AI key — queue filled but not resolved")
+        return []
 
-    store = StateStore()
-    analyzer = AIAnalyzer(settings)
-    tg = TelegramClient(settings) if settings.has_telegram else None
-    sources = [s for s in load_sources() if s.enabled]
-    if not sources:
-        raise RuntimeError("هیچ منبع فعالی در sources.yaml نیست.")
-
-    results: list[AnalysisResult] = []
-    processed = 0
-
-    for source in sources:
-        if source.type != "telegram_web":
-            logger.warning("Unsupported source type: %s", source.type)
-            continue
-
-        posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
-        # Newest first so fresh news is checked before older backlog
-        new_posts = sorted(
-            (p for p in posts if not store.seen(p.source_id, p.post_id)),
-            key=lambda p: p.post_id,
-            reverse=True,
-        )
-        logger.info(
-            "Source @%s: %s posts fetched, %s new",
-            source.handle,
-            len(posts),
-            len(new_posts),
-        )
-
-        for post in new_posts:
-            if limit is not None and processed >= limit:
-                return results
-            try:
-                result = analyze_post(post, settings=settings, analyzer=analyzer)
-                results.append(result)
-                processed += 1
-
-                status = "published" if result.should_publish else f"skipped:{result.verdict.label}"
-                if dry_run:
-                    status = f"dry_run:{status}"
-                    logger.info(
-                        "[dry-run] %s conf=%s label=%s",
-                        post.url,
-                        result.verdict.confidence,
-                        result.verdict.label,
-                    )
-                elif result.should_publish:
-                    if tg is None:
-                        raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
-                    tg.publish_verdict(result)
-                    logger.info("Published %s", post.url)
-                else:
-                    logger.info(
-                        "Not publishing %s (%s / %s)",
-                        post.url,
-                        result.verdict.label,
-                        result.verdict.confidence,
-                    )
-                    if tg:
-                        tg.notify_admin_result(result)
-
-                if not dry_run:
-                    store.mark(
-                        post.source_id,
-                        post.post_id,
-                        status=status,
-                        confidence=result.verdict.confidence,
-                    )
-            except Exception:
-                logger.exception("Failed processing %s", post.url)
-                if not dry_run:
-                    store.mark(post.source_id, post.post_id, status="error")
-
-    return results
+    return resolve_queue(settings, limit=limit, dry_run=dry_run, require_ai=True)
 
 
 def bootstrap_seen(settings: Settings | None = None, *, pages: int = 1) -> int:

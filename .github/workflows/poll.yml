@@ -38,11 +38,14 @@ jobs:
           if_no_artifact_found: warn
         continue-on-error: true
 
-      - name: Ensure state file
+      - name: Ensure state + queue files
         run: |
           mkdir -p data
           if [ ! -f data/state.json ]; then
             echo '{"processed":{}}' > data/state.json
+          fi
+          if [ ! -f data/queue.json ]; then
+            echo '{"items":{}}' > data/queue.json
           fi
 
       - name: Bootstrap on first run
@@ -59,7 +62,7 @@ jobs:
             python -m src.main bootstrap
           fi
 
-      - name: Run once
+      - name: Ingest + resolve durable queue
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           DEST_CHANNEL: ${{ secrets.DEST_CHANNEL }}
@@ -71,13 +74,21 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
-        run: python -m src.main once --pages 1 --limit 8
+        run: |
+          # Always ingest new posts into durable queue (even if AI later fails)
+          python -m src.main ingest --pages 1
+          python -m src.main queue --limit 15
+          # Resolve what we can with current tokens; failures stay queued
+          python -m src.main resolve --reopen-failed --limit 8 || true
+          python -m src.main queue --limit 15
 
-      - name: Upload state
+      - name: Upload state + queue
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: news-state
-          path: data/state.json
+          path: |
+            data/state.json
+            data/queue.json
           retention-days: 30
           overwrite: true
