@@ -201,12 +201,7 @@ def format_trustnews_reply(result: AnalysisResult) -> str:
     v = result.verdict
     source = result.post.source_handle.lstrip("@")
 
-    lines: list[str] = [
-        f"🛡  <b>{_esc(BRAND)}</b>",
-        "<u>تحلیل راستی‌آزمایی</u>",
-        f"<i>بررسی چندزبانه · منابع مستقل</i>",
-        "",
-    ]
+    lines: list[str] = []
 
     ruling = (v.verdict_fa or v.summary_fa or "").strip()
     if ruling:
