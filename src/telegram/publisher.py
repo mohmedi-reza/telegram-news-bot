@@ -233,8 +233,7 @@ def format_trustnews_reply(result: AnalysisResult) -> str:
     if v.unverified_points_fa:
         lines.append("<b>•  هنوز باز</b>")
         for p in v.unverified_points_fa[:3]:
-            # Spoiler for unsettled claims — modern Telegram trick
-            lines.append(f"  <tg-spoiler>{_esc(p)}</tg-spoiler>")
+            lines.append(f"  {_esc(p)}")
         lines.append("")
 
     # Collapsible deep dive (expandable blockquote = latest Bot API UX)
@@ -291,23 +290,6 @@ def format_trustnews_reply(result: AnalysisResult) -> str:
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
 
-def build_sources_keyboard(result: AnalysisResult, *, limit: int = 3) -> dict | None:
-    """Inline URL buttons under the analysis — modern news-bot pattern."""
-    rows: list[list[dict]] = []
-    for e in _evidence_links(result, limit=limit):
-        if not e.url.startswith("http"):
-            continue
-        label = _host(e.url) or "منبع"
-        if len(label) > 28:
-            label = label[:25] + "…"
-        rows.append([{"text": f"🔗 {label}", "url": e.url}])
-    if result.post.url.startswith("http"):
-        rows.append([{"text": "📌 پست اصلی", "url": result.post.url}])
-    if not rows:
-        return None
-    return {"inline_keyboard": rows}
-
-
 def format_photo_caption(result: AnalysisResult) -> str:
     return format_main_caption(result)
 
@@ -352,7 +334,6 @@ class TelegramClient:
         parse_mode: str | None = "HTML",
         disable_preview: bool = True,
         reply_to_message_id: int | None = None,
-        reply_markup: dict | None = None,
     ) -> dict:
         body: dict = {
             "chat_id": chat_id,
@@ -364,8 +345,6 @@ class TelegramClient:
         if reply_to_message_id:
             body["reply_to_message_id"] = reply_to_message_id
             body["allow_sending_without_reply"] = True
-        if reply_markup:
-            body["reply_markup"] = reply_markup
         return self._request("sendMessage", data=body)
 
     def send_photo_url(
@@ -376,7 +355,6 @@ class TelegramClient:
         *,
         parse_mode: str | None = "HTML",
         reply_to_message_id: int | None = None,
-        reply_markup: dict | None = None,
     ) -> dict:
         headers = {
             "User-Agent": (
@@ -403,10 +381,6 @@ class TelegramClient:
         if reply_to_message_id:
             data["reply_to_message_id"] = str(reply_to_message_id)
             data["allow_sending_without_reply"] = "true"
-        if reply_markup:
-            import json as _json
-
-            data["reply_markup"] = _json.dumps(reply_markup, ensure_ascii=False)
         files = {"photo": (f"news.{ext}", img.content, content_type)}
         return self._request("sendPhoto", data=data, files=files)
 
@@ -419,7 +393,6 @@ class TelegramClient:
     def publish_verdict(self, result: AnalysisResult) -> dict:
         caption = format_main_caption(result)
         analysis = format_trustnews_reply(result)
-        keyboard = build_sources_keyboard(result)
         chat = self.settings.dest_channel
 
         if result.post.image_url:
@@ -438,21 +411,10 @@ class TelegramClient:
                 analysis,
                 disable_preview=True,
                 reply_to_message_id=mid,
-                reply_markup=keyboard,
             )
         except Exception:
-            logger.exception("Trust News reply failed; retry without keyboard/expandable extras")
-            # Fallback: simpler reply if expandable/spoiler rejected by older clients path
-            try:
-                self.send_message(
-                    chat,
-                    analysis,
-                    disable_preview=True,
-                    reply_to_message_id=mid,
-                )
-            except Exception:
-                logger.exception("Standalone analysis fallback")
-                self.send_message(chat, analysis, disable_preview=True)
+            logger.exception("Trust News reply failed; sending standalone")
+            self.send_message(chat, analysis, disable_preview=True)
         return main_resp
 
     def notify_admin(self, text: str) -> None:
