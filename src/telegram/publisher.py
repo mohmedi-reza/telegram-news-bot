@@ -28,9 +28,66 @@ CAPTION_LIMIT = 1020
 MESSAGE_LIMIT = 3900
 DIVIDER = "────────"
 
+# Flags / emoji / dingbats only — never a broad BMP range (would wipe Persian text).
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F1E0-\U0001F1FF"  # regional indicator flags
+    "\U0001F300-\U0001F9FF"  # emoticons & symbols
+    "\U0001FA00-\U0001FAFF"  # extended-A
+    "\U00002600-\U000026FF"  # misc symbols (⚔ ☀ …)
+    "\U00002700-\U000027BF"  # dingbats
+    "\U00002B00-\U00002BFF"  # arrows & ⭕
+    "\U0000231A-\U0000231B"
+    "\U000023E9-\U000023F3"
+    "\U000023F8-\U000023FA"
+    "\U000025AA-\U000025AB"
+    "\U000025B6\U000025C0"
+    "\U000025FB-\U000025FE"
+    "\U00002B05-\U00002B07"
+    "\U00002934-\U00002935"
+    "\U00003297\U00003299"
+    "\U00003030\U0000303D"
+    "\U000000A9\U000000AE"
+    "\U0000200D"             # ZWJ
+    "\U0000FE0E-\U0000FE0F"  # variation selectors
+    "\U000020E3"             # combining keycap
+    "]+",
+    re.UNICODE,
+)
+
 
 def _esc(text: str) -> str:
     return html.escape(text or "", quote=False)
+
+
+def _strip_emoji(text: str) -> str:
+    """Remove all emoji / decorative symbols from published text."""
+    out = _EMOJI_RE.sub("", text or "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r" +([،,.؛;:!?؟…])", r"\1", out)
+    out = re.sub(r" *\n *", "\n", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
+def _typography_plain(text: str) -> str:
+    """Normalize whitespace and drop empty/symbol-only lines after scrubbing."""
+    out = _strip_emoji(text or "")
+    lines: list[str] = []
+    blank = False
+    for raw in out.split("\n"):
+        s = raw.strip(" \t\u200c\u200d")
+        if not s:
+            if lines and not blank:
+                lines.append("")
+                blank = True
+            continue
+        # Drop decoration-only leftovers (circles, dashes, orphan bullets)
+        if re.fullmatch(r"[\W_•·‧∙◦▪▫■□●○◎◯◉\-–—_|/\\]+", s, flags=re.UNICODE):
+            continue
+        lines.append(s)
+        blank = False
+    return "\n".join(lines).strip()
 
 
 def _fa_digits(value: int | str) -> str:
@@ -166,10 +223,8 @@ def scrub_ingest_source(text: str, result: AnalysisResult) -> str:
     out = re.sub(rf"(طبق|از|در){zw}کانال({zw}منبع)?", "", out)
     out = re.sub(rf"کانال{zw}منبع", "", out)
     out = re.sub(rf"منبع{zw}خبر\s*[:：]?\s*", "", out)
-    out = re.sub(r"(?m)^\s*[📌📍🔗•\-–—]*\s*$", "", out)
+    out = _typography_plain(out)
     out = re.sub(r"^\s*[—\-–:]+\s*", "", out)
-    out = re.sub(r"[ \t]{2,}", " ", out)
-    out = re.sub(r"\n{3,}", "\n\n", out)
     out = out.strip(" \n\t-—–:")
     if len(re.sub(r"\W+", "", out, flags=re.UNICODE)) < 3:
         return ""
@@ -210,7 +265,7 @@ def _is_ingest_url(url: str, result: AnalysisResult) -> bool:
 
 
 def _original_news_text(result: AnalysisResult) -> str:
-    """Raw source news body — scrubbed of ingest-channel branding."""
+    """Raw source news body — scrubbed branding + no emoji."""
     raw = (result.post.text or "").strip()
     if not raw:
         v = result.verdict
@@ -218,97 +273,114 @@ def _original_news_text(result: AnalysisResult) -> str:
     return scrub_ingest_source(raw, result)
 
 
-def format_main_caption(result: AnalysisResult, *, limit: int = CAPTION_LIMIT) -> str:
-    """Channel main post: full news text, never cites the ingest Telegram channel."""
-    body = _esc(_original_news_text(result))
+def format_news_html(result: AnalysisResult, *, limit: int | None = None) -> str:
+    """
+    Channel main post: bold news body, clean typography, no emoji / source branding.
+    """
+    body = _typography_plain(_original_news_text(result))
     if not body:
-        return _esc(BRAND)
-    if len(body) <= limit:
-        return body
-    return body[: max(0, limit - 1)] + "…"
+        return f"<b>{_esc(BRAND)}</b>"
+    lines: list[str] = []
+    for raw in body.split("\n"):
+        s = raw.strip()
+        if not s:
+            lines.append("")
+        else:
+            lines.append(f"<b>{_esc(s)}</b>")
+    html_body = "\n".join(lines).strip()
+    if limit is not None and len(html_body) > limit:
+        # Prefer cutting on a closing </b>
+        cut = html_body.rfind("</b>", 0, max(0, limit - 1))
+        if cut > limit // 3:
+            return html_body[: cut + 4]
+        return html_body[: max(0, limit - 1)] + "…"
+    return html_body
+
+
+def format_main_caption(result: AnalysisResult, *, limit: int = CAPTION_LIMIT) -> str:
+    """Channel main post / photo caption."""
+    return format_news_html(result, limit=limit)
 
 
 def format_trustnews_reply(result: AnalysisResult) -> str:
-    """Our fact-check analysis — no ingest-channel @handle or t.me link."""
+    """Trust News analysis — clean typography, no emoji, no ingest branding."""
     v = result.verdict
     score = _score_line(v)
     lines: list[str] = [
-        f"<b>{_esc(BRAND)} · تحلیل</b>",
+        f"<b>{_esc(BRAND)}</b>",
+        "<b>تحلیل</b>",
         score,
         "",
     ]
 
     def clean(s: str) -> str:
-        return scrub_ingest_source(s, result)
+        return _typography_plain(scrub_ingest_source(s, result))
+
+    def add_section(title: str, body_lines: list[str]) -> None:
+        body_lines = [x for x in body_lines if x]
+        if not body_lines:
+            return
+        lines.append(f"<b>{_esc(title)}</b>")
+        lines.extend(body_lines)
+        lines.append("")
 
     ruling = clean(v.verdict_fa or v.summary_fa or "")
     if ruling:
-        ruling_body = "\n".join(_esc(p) for p in _paragraphs(ruling, max_paras=3))
-        lines += ["<b>حکم</b>", ruling_body, ""]
+        add_section(
+            "حکم",
+            [_esc(p) for p in _paragraphs(ruling, max_paras=3)],
+        )
 
     if v.correct_points_fa:
-        lines.append("<b>✓ نکات درست</b>")
-        for p in v.correct_points_fa[:5]:
-            c = clean(p)
-            if c:
-                lines.append(f"• {_esc(c)}")
-        lines.append("")
+        add_section(
+            "نکات درست",
+            [f"— {_esc(c)}" for p in v.correct_points_fa[:5] if (c := clean(p))],
+        )
 
     if v.incorrect_points_fa:
-        lines.append("<b>✗ نکات نادرست</b>")
-        for p in v.incorrect_points_fa[:5]:
-            c = clean(p)
-            if c:
-                lines.append(f"• {_esc(c)}")
-        lines.append("")
+        add_section(
+            "نکات نادرست",
+            [f"— {_esc(c)}" for p in v.incorrect_points_fa[:5] if (c := clean(p))],
+        )
 
     if v.unverified_points_fa:
-        lines.append("<b>• هنوز باز</b>")
-        for p in v.unverified_points_fa[:4]:
-            c = clean(p)
-            if c:
-                lines.append(f"• {_esc(c)}")
-        lines.append("")
+        add_section(
+            "هنوز باز",
+            [f"— {_esc(c)}" for p in v.unverified_points_fa[:4] if (c := clean(p))],
+        )
 
     if v.context_fa:
         ctx = clean(v.context_fa)
         if ctx:
-            lines.append("<b>چه اتفاقی افتاد؟</b>")
-            lines.extend(_esc(p) for p in _paragraphs(ctx, max_paras=5))
-            lines.append("")
+            add_section(
+                "چه اتفاقی افتاد؟",
+                [_esc(p) for p in _paragraphs(ctx, max_paras=5)],
+            )
 
     if v.quotes_fa:
-        qs = [clean(q) for q in v.quotes_fa[:4] if clean(q)]
+        qs = [clean(q) for q in v.quotes_fa[:4]]
+        qs = [q for q in qs if q]
         if qs:
-            lines.append("<b>نقل‌قول‌ها</b>")
-            for q in qs:
-                lines.append(f"«{_esc(q)}»")
-            lines.append("")
+            add_section("نقل‌قول‌ها", [f"«{_esc(q)}»" for q in qs])
 
     if v.source_notes_fa:
         notes = []
         handles = {h.lower() for h in _source_handles(result)}
         for n in v.source_notes_fa[:5]:
             raw = n or ""
-            # Skip notes that cited the ingest Telegram channel
             if any(h in raw.lower() or f"@{h}" in raw.lower() for h in handles):
                 continue
             c = clean(raw)
             if c:
                 notes.append(c)
         if notes:
-            lines.append("<b>خوانش منابع</b>")
-            for n in notes:
-                lines.append(f"• {_esc(n)}")
-            lines.append("")
+            add_section("خوانش منابع", [f"— {_esc(n)}" for n in notes])
 
     if v.caveats_fa:
-        lines.append("<b>نکات احتیاطی</b>")
-        for c in v.caveats_fa[:4]:
-            cc = clean(c)
-            if cc:
-                lines.append(f"• {_esc(cc)}")
-        lines.append("")
+        add_section(
+            "نکات احتیاطی",
+            [f"— {_esc(cc)}" for c in v.caveats_fa[:4] if (cc := clean(c))],
+        )
 
     evidence = [
         e
@@ -316,16 +388,18 @@ def format_trustnews_reply(result: AnalysisResult) -> str:
         if not _is_ingest_url(e.url, result)
     ][:5]
     if evidence:
-        lines.append("<b>لینک منابع</b>")
+        ev_lines = []
         for i, e in enumerate(evidence, 1):
-            title = scrub_ingest_source((e.title or _host(e.url)).strip(), result)
+            title = _typography_plain(
+                scrub_ingest_source((e.title or _host(e.url)).strip(), result)
+            )
             if len(title) > 52:
                 title = title[:49] + "…"
-            lines.append(f"{_fa_digits(i)}. {_a(e.url, title or _host(e.url))}")
-        lines.append("")
+            ev_lines.append(f"{_fa_digits(i)}. {_a(e.url, title or _host(e.url))}")
+        add_section("لینک منابع", ev_lines)
 
     lines += [DIVIDER, f"<i>{_esc(BRAND)}</i>"]
-    text = "\n".join(lines).strip()
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
 
@@ -718,8 +792,8 @@ class TelegramClient:
         2) COMPLETE scrubbed news text (no ingest @handle / Military Today / source URL)
         3) Trust News analysis as reply
         """
-        # Full scrubbed body (no silent truncation — chunked on send)
-        news_html = _esc(_original_news_text(result)) or _esc(BRAND)
+        # Bold scrubbed news (no emoji / intake branding). No Open App under news posts.
+        news_html = format_news_html(result) or f"<b>{_esc(BRAND)}</b>"
         analysis = format_trustnews_reply(result)
         # Safety: never publish intake branding (log only — do not abort channel)
         for blob_name, blob in (("news", news_html), ("analysis", analysis)):
@@ -736,10 +810,9 @@ class TelegramClient:
             if leak:
                 logger.warning("scrub miss in %s — forcing rescrub", blob_name)
                 if blob_name == "news":
-                    news_html = _esc(scrub_ingest_source(_original_news_text(result), result)) or _esc(BRAND)
+                    news_html = format_news_html(result) or f"<b>{_esc(BRAND)}</b>"
                 else:
                     analysis = format_trustnews_reply(result)
-                    # Last resort: strip any remaining @handle / t.me from HTML blob
                     for h in _source_handles(result):
                         analysis = re.sub(
                             rf"(?i)https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
@@ -748,19 +821,6 @@ class TelegramClient:
                             rf"(?i)t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
                         )
                         analysis = re.sub(rf"(?i)@{re.escape(h)}\b", "", analysis)
-
-        board_kb = None
-        if str(chat_id) in {
-            str(self.settings.dest_channel),
-            str(getattr(self.settings, "_resolved_dest_id", "") or ""),
-        } or (
-            isinstance(chat_id, str)
-            and chat_id.startswith("@")
-            and chat_id.lower() == str(self.settings.dest_channel).lower()
-        ):
-            board_kb = self.situation_keyboard()
-        if board_kb is None and react:
-            board_kb = self.situation_keyboard()
 
         main_resp: dict
         anchor_id: int | None = None
@@ -773,32 +833,29 @@ class TelegramClient:
                     chat_id,
                     result.post.image_url,
                     news_html if fits_caption else "",
-                    reply_markup=board_kb if fits_caption else None,
                 )
                 anchor_id = self._message_id(main_resp)
                 if not fits_caption:
                     text_resp = self._send_full_news_text(
                         chat_id,
                         news_html,
-                        reply_markup=board_kb,
                         reply_to_message_id=anchor_id,
                     )
                     if text_resp is not None:
-                        # Prefer reacting on media; analysis replies to media
                         main_resp = main_resp
             except Exception:
                 logger.exception("Photo publish failed; falling back to full text")
                 main_resp = self._send_full_news_text(
-                    chat_id, news_html, reply_markup=board_kb
+                    chat_id, news_html
                 ) or self.send_message(
-                    chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True, reply_markup=board_kb
+                    chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True
                 )
                 anchor_id = self._message_id(main_resp)
         else:
             main_resp = self._send_full_news_text(
-                chat_id, news_html, reply_markup=board_kb
+                chat_id, news_html
             ) or self.send_message(
-                chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True, reply_markup=board_kb
+                chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True
             )
             anchor_id = self._message_id(main_resp)
 
