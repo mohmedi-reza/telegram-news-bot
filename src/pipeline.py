@@ -39,6 +39,32 @@ def analyze_post(
     )
 
 
+def _should_defer_decision(
+    result: AnalysisResult,
+    *,
+    settings: Settings,
+    attempts: int,
+) -> bool:
+    """
+    Keep weak/uncertain items in the queue instead of finalizing too early.
+    Only defer unverified/opinion with thin evidence; clear falsehoods finalize.
+    """
+    if result.should_publish:
+        return False
+    max_retries = max(1, int(settings.max_evidence_retries))
+    if attempts >= max_retries:
+        return False
+    label = result.verdict.label
+    if label in {"false", "likely_false"}:
+        return False
+    min_ev = max(1, int(settings.min_evidence_for_final))
+    if len(result.evidence) < min_ev and label in {"unverified", "opinion"}:
+        return True
+    if len(result.evidence) < 2 and max(result.verdict.score, result.verdict.confidence) < settings.min_confidence:
+        return True
+    return False
+
+
 def ingest_new_posts(
     settings: Settings | None = None,
     *,
@@ -102,6 +128,7 @@ def resolve_queue(
             queue.mark_done(key, result_status="already_processed")
             continue
 
+        attempts = int(meta.get("attempts") or 0)
         try:
             result = analyze_post(post, settings=settings, analyzer=analyzer)
             results.append(result)
@@ -110,49 +137,66 @@ def resolve_queue(
             if dry_run:
                 status = f"dry_run:{status}"
                 logger.info(
-                    "[dry-run] %s score=%s label=%s",
+                    "[dry-run] %s score=%s label=%s evidence=%s",
                     post.url,
                     result.verdict.score,
                     result.verdict.label,
+                    len(result.evidence),
                 )
-            elif result.should_publish:
+                continue
+
+            # Thin evidence → wait and retry later (do NOT spam admin / finalize)
+            if _should_defer_decision(result, settings=settings, attempts=attempts):
+                reason = (
+                    f"deferred:thin_evidence evid={len(result.evidence)} "
+                    f"score={result.verdict.score} attempt={attempts + 1}"
+                )
+                logger.info("Deferring decision (will retry): %s — %s", post.url, reason)
+                queue.mark_failed(key, reason)
+                continue
+
+            if result.should_publish:
                 if tg is None:
                     raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
                 tg.publish_verdict(result)
                 logger.info("Published %s", post.url)
+                if tg:
+                    tg.notify_admin_published(result)
             else:
+                # Final reject after enough evidence/retries — silent (no admin spam)
                 logger.info(
-                    "Not publishing %s (%s / score=%s)",
+                    "Final skip %s (%s / score=%s evid=%s)",
                     post.url,
                     result.verdict.label,
                     result.verdict.score,
+                    len(result.evidence),
                 )
                 if tg:
                     tg.notify_admin_result(result)
 
-            if not dry_run:
-                store.mark(
-                    post.source_id,
-                    post.post_id,
-                    status=status,
-                    confidence=result.verdict.confidence,
-                )
-                queue.mark_done(key, result_status=status)
-                # Published path saves via publisher; skipped still need DB archive
-                if not result.should_publish:
-                    try:
-                        from src.subscribers import ArchiveStore
+            store.mark(
+                post.source_id,
+                post.post_id,
+                status=status,
+                confidence=result.verdict.confidence,
+            )
+            queue.mark_done(key, result_status=status)
+            if not result.should_publish:
+                try:
+                    from src.subscribers import ArchiveStore
 
-                        ArchiveStore().add(result)
-                    except Exception:
-                        logger.exception("DB analysis save failed for %s", post.url)
-            else:
-                # dry-run does not consume the queue
-                pass
+                    ArchiveStore().add(result)
+                except Exception:
+                    logger.exception("DB analysis save failed for %s", post.url)
         except Exception as exc:
             logger.exception("Queue item failed (will retry later): %s", post.url)
             if not dry_run:
                 queue.mark_failed(key, str(exc))
+                if tg and attempts + 1 >= int(settings.max_evidence_retries):
+                    tg.notify_admin(
+                        f"<b>Trust News</b> — خطای فنی صف (بعد از چند تلاش)\n"
+                        f"<code>{post.url}</code>\n{exc}"
+                    )
 
     queue.prune_done(keep=300)
     return results
@@ -169,6 +213,11 @@ def run_once(
     settings = settings or Settings()
     added = ingest_new_posts(settings, pages=pages)
     logger.info("Ingested %s new queue item(s)", added)
+
+    # Re-open deferred/failed items every cycle so gaps heal automatically
+    reopened = QueueStore().reopen_failed()
+    if reopened:
+        logger.info("Reopened %s failed/deferred queue item(s)", reopened)
 
     # Even without AI we still ingest; resolve only if AI is configured
     if not settings.has_ai:

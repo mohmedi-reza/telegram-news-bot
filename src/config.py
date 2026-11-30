@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     admin_chat_id: str = ""
     min_confidence: int = 70
     poll_interval_seconds: int = 180
+    # Notify admin only for publishes / hard failures — never spam "منتشر نشد"
+    notify_admin_skips: bool = False
+    # Soft-reject with thin evidence stays in queue for later retry
+    max_evidence_retries: int = 3
+    min_evidence_for_final: int = 3
 
     # Single-key fields kept for backward compatibility
     groq_api_key: str = ""

@@ -236,15 +236,33 @@ def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
 
 
 def format_admin_html(result: AnalysisResult) -> str:
+    """Optional admin note for rejected claims (off by default — avoid spam)."""
     v = result.verdict
+    score = _truth_score(v)
+    label = LABEL_FA.get(v.label, v.label)
     lines = [
-        f"<b>{_esc(BRAND)}</b> — منتشر نشد",
+        f"<b>{_esc(BRAND)}</b> — رد راستی‌آزمایی",
+        f"{_fa_digits(score)}/۱۰۰ · {_esc(label)}",
         "",
         _esc(v.verdict_fa or v.summary_fa),
         "",
-        _a(result.post.url, "مشاهده پست اصلی"),
+        "<i>روی کانال منتشر نمی‌شود (امتیاز/شواهد کافی نیست).</i>",
+        _a(result.post.url, "پست منبع"),
     ]
     return "\n".join(lines)
+
+
+def format_admin_published(result: AnalysisResult) -> str:
+    v = result.verdict
+    score = _truth_score(v)
+    label = LABEL_FA.get(v.label, v.label)
+    return "\n".join(
+        [
+            f"<b>{_esc(BRAND)}</b> — منتشر شد ✅",
+            f"{_fa_digits(score)}/۱۰۰ · {_esc(label)}",
+            _a(result.post.url, "منبع"),
+        ]
+    )
 
 
 CHANNEL_DESCRIPTION = (
@@ -532,6 +550,23 @@ class TelegramClient:
             pass
 
     def notify_admin_result(self, result: AnalysisResult) -> None:
+        """Skip notifications are opt-in (NOTIFY_ADMIN_SKIPS=true)."""
+        if not self.settings.admin_chat_id:
+            return
+        if self.settings.admin_chat_id == self.settings.dest_channel:
+            return
+        if not getattr(self.settings, "notify_admin_skips", False):
+            return
+        try:
+            self.send_message(
+                self.settings.admin_chat_id,
+                format_admin_html(result),
+                disable_preview=True,
+            )
+        except Exception:
+            pass
+
+    def notify_admin_published(self, result: AnalysisResult) -> None:
         if not self.settings.admin_chat_id:
             return
         if self.settings.admin_chat_id == self.settings.dest_channel:
@@ -539,7 +574,7 @@ class TelegramClient:
         try:
             self.send_message(
                 self.settings.admin_chat_id,
-                format_admin_html(result),
+                format_admin_published(result),
                 disable_preview=True,
             )
         except Exception:

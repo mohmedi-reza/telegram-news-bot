@@ -2,15 +2,20 @@ name: Poll news sources
 
 on:
   schedule:
-    # حداقل فاصله رایگان GitHub Actions: هر ۵ دقیقه
-    # (برای کانال عمومی دیگران webhook لحظه‌ای ممکن نیست)
-    - cron: "*/5 * * * *"
+    # چند الگوی کرون موازی — GitHub روی پلن رایگان اغلب */5 را دیر اجرا می‌کند
+    - cron: "*/15 * * * *"
+    - cron: "7 * * * *"
+    - cron: "37 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: trust-news-poll
+  cancel-in-progress: false
 
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: read
@@ -39,7 +44,6 @@ jobs:
       - name: Ensure data dir + DB
         run: |
           mkdir -p data
-          # Legacy JSON artifacts (if any) are migrated into SQLite on first open.
           python - <<'PY'
           from src.db import get_db
           db = get_db()
@@ -66,6 +70,7 @@ jobs:
           DEST_CHANNEL: ${{ secrets.DEST_CHANNEL }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           MIN_CONFIDENCE: ${{ vars.MIN_CONFIDENCE }}
+          NOTIFY_ADMIN_SKIPS: "false"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
           GROQ_API_KEY_2: ${{ secrets.GROQ_API_KEY_2 }}
@@ -85,17 +90,17 @@ jobs:
           OPENROUTER_API_KEYS: ${{ secrets.OPENROUTER_API_KEYS }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL }}
         run: |
+          set -euo pipefail
           python - <<'PY'
           from src.config import Settings
           s = Settings()
-          print(f"key_pool groq={len(s.groq_key_list)} gemini={len(s.gemini_key_list)} openrouter={len(s.openrouter_key_list)}")
+          print(f"dest={s.dest_channel!r} groq={len(s.groq_key_list)} notify_skips={s.notify_admin_skips}")
           PY
-          # Always ingest new posts into durable queue (even if AI later fails)
           python -m src.main ingest --pages 1
-          python -m src.main queue --limit 15
-          # Resolve what we can with current tokens; failures stay queued
-          python -m src.main resolve --reopen-failed --limit 8 || true
-          python -m src.main queue --limit 15
+          python -m src.main queue --limit 20
+          # Failures stay in queue as failed/deferred; reopen each cycle
+          python -m src.main resolve --reopen-failed --limit 10
+          python -m src.main queue --limit 20
 
       - name: Checkpoint SQLite before upload
         if: always()
