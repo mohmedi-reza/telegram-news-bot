@@ -158,95 +158,70 @@ def format_main_caption(result: AnalysisResult) -> str:
 
 
 def format_trustnews_reply(result: AnalysisResult) -> str:
-    """
-    Trust News analysis as a REPLY — modern Telegram news layout:
-    - brand header + underline
-    - ruling in blockquote (no score headline)
-    - scannable bullets
-    - long details in expandable blockquote (tap to expand)
-    """
+    """Full fact-check reply — all sections visible (nothing hidden/collapsed)."""
     v = result.verdict
     source = result.post.source_handle.lstrip("@")
-
     lines: list[str] = []
 
     ruling = (v.verdict_fa or v.summary_fa or "").strip()
     if ruling:
         ruling_body = "\n".join(_esc(p) for p in _paragraphs(ruling, max_paras=3))
-        lines += [
-            "<blockquote>"
-            f"<b>حکم</b>\n{ruling_body}"
-            "</blockquote>",
-            "",
-        ]
+        lines += [f"<b>حکم</b>", ruling_body, ""]
 
     if v.correct_points_fa:
-        lines.append("<b>✓  نکات درست</b>")
-        for p in v.correct_points_fa[:4]:
-            lines.append(f"  {_esc(p)}")
+        lines.append("<b>✓ نکات درست</b>")
+        for p in v.correct_points_fa[:5]:
+            lines.append(f"• {_esc(p)}")
         lines.append("")
 
     if v.incorrect_points_fa:
-        lines.append("<b>✗  نکات نادرست</b>")
-        for p in v.incorrect_points_fa[:4]:
-            lines.append(f"  {_esc(p)}")
+        lines.append("<b>✗ نکات نادرست</b>")
+        for p in v.incorrect_points_fa[:5]:
+            lines.append(f"• {_esc(p)}")
         lines.append("")
 
     if v.unverified_points_fa:
-        lines.append("<b>•  هنوز باز</b>")
-        for p in v.unverified_points_fa[:3]:
-            lines.append(f"  {_esc(p)}")
+        lines.append("<b>• هنوز باز</b>")
+        for p in v.unverified_points_fa[:4]:
+            lines.append(f"• {_esc(p)}")
         lines.append("")
 
-    # Collapsible deep dive (expandable blockquote = latest Bot API UX)
-    detail_parts: list[str] = []
     if v.context_fa:
-        detail_parts.append("<b>چه اتفاقی افتاد؟</b>")
-        detail_parts.extend(_esc(p) for p in _paragraphs(v.context_fa, max_paras=4))
-        detail_parts.append("")
+        lines.append("<b>چه اتفاقی افتاد؟</b>")
+        lines.extend(_esc(p) for p in _paragraphs(v.context_fa, max_paras=5))
+        lines.append("")
+
     if v.quotes_fa:
-        detail_parts.append("<b>نقل‌قول‌ها</b>")
-        for q in v.quotes_fa[:3]:
-            detail_parts.append(f"«{_esc(q)}»")
-        detail_parts.append("")
+        lines.append("<b>نقل‌قول‌ها</b>")
+        for q in v.quotes_fa[:4]:
+            lines.append(f"«{_esc(q)}»")
+        lines.append("")
+
     if v.source_notes_fa:
-        detail_parts.append("<b>خوانش منابع</b>")
-        for n in v.source_notes_fa[:4]:
-            detail_parts.append(f"• {_esc(n)}")
-        detail_parts.append("")
+        lines.append("<b>خوانش منابع</b>")
+        for n in v.source_notes_fa[:5]:
+            lines.append(f"• {_esc(n)}")
+        lines.append("")
+
     if v.caveats_fa:
-        detail_parts.append("<b>نکات احتیاطی</b>")
-        for c in v.caveats_fa[:3]:
-            detail_parts.append(f"• {_esc(c)}")
+        lines.append("<b>نکات احتیاطی</b>")
+        for c in v.caveats_fa[:4]:
+            lines.append(f"• {_esc(c)}")
+        lines.append("")
 
-    if detail_parts:
-        # Need multiple lines so Telegram actually collapses
-        while len([x for x in detail_parts if x.strip()]) < 4:
-            detail_parts.append("·")
-        lines += [
-            "<blockquote expandable>",
-            "<b>جزئیات کامل</b>",
-            *detail_parts,
-            "</blockquote>",
-            "",
-        ]
-
-    evidence = _evidence_links(result, limit=4)
+    evidence = _evidence_links(result, limit=5)
     if evidence:
-        lines.append(f"<b>لینک منابع</b>")
+        lines.append("<b>لینک منابع</b>")
         for i, e in enumerate(evidence, 1):
             title = (e.title or _host(e.url)).strip()
-            host = _host(e.url)
-            if len(title) > 48:
-                title = title[:45] + "…"
+            if len(title) > 52:
+                title = title[:49] + "…"
             lines.append(f"{_fa_digits(i)}. {_a(e.url, title)}")
-            lines.append(f"    <i>{_esc(host)}</i>")
         lines.append("")
 
     lines += [
         DIVIDER,
         f"<i>{_esc(BRAND)}</i>  ·  {_a(result.post.url, '@' + source)}",
-        "#TrustNews  #FactCheck",
     ]
     text = "\n".join(lines).strip()
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
