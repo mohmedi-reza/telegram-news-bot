@@ -112,7 +112,7 @@ def cmd_list_sources(_: argparse.Namespace) -> int:
 
 
 def cmd_bot(_: argparse.Namespace) -> int:
-    """User-facing bot: /start welcome + preference buttons + admin commands."""
+    """User bot: Situation Board commands only (no news DMs). Channel publish untouched."""
     from src.bot import TrustNewsBot
 
     TrustNewsBot(Settings()).run_polling()

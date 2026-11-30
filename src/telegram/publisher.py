@@ -119,117 +119,218 @@ def _score_line(v: Verdict) -> str:
     return f"<b>{_fa_digits(score)}</b><i>/۱۰۰</i>  ·  {_esc(label)}"
 
 
-def format_main_caption(result: AnalysisResult) -> str:
-    """Main news card: quiet score + short story."""
-    v = result.verdict
-    source = result.post.source_handle.lstrip("@")
-    score = _score_line(v)
+# Always strip these intake channels even if post.source_handle is missing.
+_ALWAYS_SCRUB_HANDLES = ("militarytodayir",)
 
-    body = (v.rewritten_fa or v.summary_fa or v.verdict_fa or "").strip()
-    paras = _paragraphs(body, max_paras=3)
 
-    lines = [score, ""]
-    for p in paras:
-        lines.append(_esc(p))
-        lines.append("")
+def _source_handles(result: AnalysisResult) -> list[str]:
+    handles: list[str] = []
+    for raw in (
+        result.post.source_handle,
+        result.post.source_id,
+        (result.post.url or "").rstrip("/").split("/")[-2]
+        if "t.me/" in (result.post.url or "")
+        else "",
+        *_ALWAYS_SCRUB_HANDLES,
+    ):
+        h = (raw or "").strip().lstrip("@").lower()
+        if h and h not in handles and re.fullmatch(r"[a-zA-Z][\w\d_]{3,}", h):
+            handles.append(h)
+    return handles
 
-    evidence = _evidence_links(result, limit=2)
-    if evidence:
-        lines.append("<b>منابع</b>")
-        for e in evidence:
-            title = (e.title or _host(e.url)).strip()
-            if len(title) > 40:
-                title = title[:37] + "…"
-            lines.append(_a(e.url, title))
-        lines.append("")
 
-    lines.append(f"📌 {_a(result.post.url, '@' + source)}")
-    caption = "\n".join(lines).strip()
-    if len(caption) <= CAPTION_LIMIT:
-        return caption
+_BRAND_SCRUB = (
+    r"military\s*today(?:\s*ir)?",
+    r"میلیتاری\s*تودی(?:\s*آی\s*آر)?",
+    r"میلیتاری\s*تودی",
+)
 
-    for max_body in (280, 180, 100):
-        trimmed = body if len(body) <= max_body else body[: max_body - 1] + "…"
-        compact = "\n".join(
-            [score, "", _esc(trimmed), "", f"📌 {_a(result.post.url, '@' + source)}"]
-        ).strip()
-        if len(compact) <= CAPTION_LIMIT:
-            return compact
-    return f"{score}\n\n📌 {_a(result.post.url, '@' + source)}"
+
+def scrub_ingest_source(text: str, result: AnalysisResult) -> str:
+    """Remove ingest-channel @handles / t.me links / Military Today branding."""
+    out = text or ""
+    for h in _source_handles(result):
+        out = re.sub(rf"https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", out, flags=re.I)
+        out = re.sub(rf"t\.me/{re.escape(h)}(?:/\d+)?/?", "", out, flags=re.I)
+        out = re.sub(rf"@{re.escape(h)}\b", "", out, flags=re.I)
+        out = re.sub(rf"(?i)\b{re.escape(h)}\b", "", out)
+    for pat in _BRAND_SCRUB:
+        out = re.sub(pat, "", out, flags=re.I)
+    # Any leftover telegram post links that point at the intake post
+    if result.post.url:
+        out = out.replace(result.post.url, "")
+    # Orphan phrasing after handle removal (ZWNJ \u200c common in Persian compounds)
+    zw = r"[\s\u200c\u200d\-]*"
+    out = re.sub(rf"در{zw}پیام{zw}کانال", "", out)
+    out = re.sub(rf"پیام{zw}کانال", "", out)
+    out = re.sub(rf"(طبق|از|در){zw}کانال({zw}منبع)?", "", out)
+    out = re.sub(rf"کانال{zw}منبع", "", out)
+    out = re.sub(rf"منبع{zw}خبر\s*[:：]?\s*", "", out)
+    out = re.sub(r"(?m)^\s*[📌📍🔗•\-–—]*\s*$", "", out)
+    out = re.sub(r"^\s*[—\-–:]+\s*", "", out)
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    out = out.strip(" \n\t-—–:")
+    if len(re.sub(r"\W+", "", out, flags=re.UNICODE)) < 3:
+        return ""
+    return out.strip()
+
+
+def _chunk_html(text: str, *, limit: int = MESSAGE_LIMIT) -> list[str]:
+    """Split long plain/HTML text into Telegram-safe chunks without cutting mid-tag roughly."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    rest = text
+    while rest:
+        if len(rest) <= limit:
+            chunks.append(rest)
+            break
+        cut = rest.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = rest.rfind(" ", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        chunks.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip()
+    return chunks
+
+
+def _is_ingest_url(url: str, result: AnalysisResult) -> bool:
+    u = (url or "").lower()
+    if not u:
+        return False
+    for h in _source_handles(result):
+        if f"t.me/{h}" in u:
+            return True
+    return False
+
+
+def _original_news_text(result: AnalysisResult) -> str:
+    """Raw source news body — scrubbed of ingest-channel branding."""
+    raw = (result.post.text or "").strip()
+    if not raw:
+        v = result.verdict
+        raw = (v.rewritten_fa or v.summary_fa or v.verdict_fa or "").strip()
+    return scrub_ingest_source(raw, result)
+
+
+def format_main_caption(result: AnalysisResult, *, limit: int = CAPTION_LIMIT) -> str:
+    """Channel main post: full news text, never cites the ingest Telegram channel."""
+    body = _esc(_original_news_text(result))
+    if not body:
+        return _esc(BRAND)
+    if len(body) <= limit:
+        return body
+    return body[: max(0, limit - 1)] + "…"
 
 
 def format_trustnews_reply(result: AnalysisResult) -> str:
-    """Full fact-check reply — all sections visible (nothing hidden/collapsed)."""
+    """Our fact-check analysis — no ingest-channel @handle or t.me link."""
     v = result.verdict
-    source = result.post.source_handle.lstrip("@")
-    lines: list[str] = []
+    score = _score_line(v)
+    lines: list[str] = [
+        f"<b>{_esc(BRAND)} · تحلیل</b>",
+        score,
+        "",
+    ]
 
-    ruling = (v.verdict_fa or v.summary_fa or "").strip()
+    def clean(s: str) -> str:
+        return scrub_ingest_source(s, result)
+
+    ruling = clean(v.verdict_fa or v.summary_fa or "")
     if ruling:
         ruling_body = "\n".join(_esc(p) for p in _paragraphs(ruling, max_paras=3))
-        lines += [f"<b>حکم</b>", ruling_body, ""]
+        lines += ["<b>حکم</b>", ruling_body, ""]
 
     if v.correct_points_fa:
         lines.append("<b>✓ نکات درست</b>")
         for p in v.correct_points_fa[:5]:
-            lines.append(f"• {_esc(p)}")
+            c = clean(p)
+            if c:
+                lines.append(f"• {_esc(c)}")
         lines.append("")
 
     if v.incorrect_points_fa:
         lines.append("<b>✗ نکات نادرست</b>")
         for p in v.incorrect_points_fa[:5]:
-            lines.append(f"• {_esc(p)}")
+            c = clean(p)
+            if c:
+                lines.append(f"• {_esc(c)}")
         lines.append("")
 
     if v.unverified_points_fa:
         lines.append("<b>• هنوز باز</b>")
         for p in v.unverified_points_fa[:4]:
-            lines.append(f"• {_esc(p)}")
+            c = clean(p)
+            if c:
+                lines.append(f"• {_esc(c)}")
         lines.append("")
 
     if v.context_fa:
-        lines.append("<b>چه اتفاقی افتاد؟</b>")
-        lines.extend(_esc(p) for p in _paragraphs(v.context_fa, max_paras=5))
-        lines.append("")
+        ctx = clean(v.context_fa)
+        if ctx:
+            lines.append("<b>چه اتفاقی افتاد؟</b>")
+            lines.extend(_esc(p) for p in _paragraphs(ctx, max_paras=5))
+            lines.append("")
 
     if v.quotes_fa:
-        lines.append("<b>نقل‌قول‌ها</b>")
-        for q in v.quotes_fa[:4]:
-            lines.append(f"«{_esc(q)}»")
-        lines.append("")
+        qs = [clean(q) for q in v.quotes_fa[:4] if clean(q)]
+        if qs:
+            lines.append("<b>نقل‌قول‌ها</b>")
+            for q in qs:
+                lines.append(f"«{_esc(q)}»")
+            lines.append("")
 
     if v.source_notes_fa:
-        lines.append("<b>خوانش منابع</b>")
+        notes = []
+        handles = {h.lower() for h in _source_handles(result)}
         for n in v.source_notes_fa[:5]:
-            lines.append(f"• {_esc(n)}")
-        lines.append("")
+            raw = n or ""
+            # Skip notes that cited the ingest Telegram channel
+            if any(h in raw.lower() or f"@{h}" in raw.lower() for h in handles):
+                continue
+            c = clean(raw)
+            if c:
+                notes.append(c)
+        if notes:
+            lines.append("<b>خوانش منابع</b>")
+            for n in notes:
+                lines.append(f"• {_esc(n)}")
+            lines.append("")
 
     if v.caveats_fa:
         lines.append("<b>نکات احتیاطی</b>")
         for c in v.caveats_fa[:4]:
-            lines.append(f"• {_esc(c)}")
+            cc = clean(c)
+            if cc:
+                lines.append(f"• {_esc(cc)}")
         lines.append("")
 
-    evidence = _evidence_links(result, limit=5)
+    evidence = [
+        e
+        for e in _evidence_links(result, limit=8)
+        if not _is_ingest_url(e.url, result)
+    ][:5]
     if evidence:
         lines.append("<b>لینک منابع</b>")
         for i, e in enumerate(evidence, 1):
-            title = (e.title or _host(e.url)).strip()
+            title = scrub_ingest_source((e.title or _host(e.url)).strip(), result)
             if len(title) > 52:
                 title = title[:49] + "…"
-            lines.append(f"{_fa_digits(i)}. {_a(e.url, title)}")
+            lines.append(f"{_fa_digits(i)}. {_a(e.url, title or _host(e.url))}")
         lines.append("")
 
-    lines += [
-        DIVIDER,
-        f"<i>{_esc(BRAND)}</i>  ·  {_a(result.post.url, '@' + source)}",
-    ]
+    lines += [DIVIDER, f"<i>{_esc(BRAND)}</i>"]
     text = "\n".join(lines).strip()
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
 
 def format_photo_caption(result: AnalysisResult) -> str:
-    return format_main_caption(result)
+    return format_main_caption(result, limit=CAPTION_LIMIT)
 
 
 def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
@@ -245,10 +346,9 @@ def format_admin_html(result: AnalysisResult) -> str:
         f"<b>{_esc(BRAND)}</b> — رد راستی‌آزمایی",
         f"{_fa_digits(score)}/۱۰۰ · {_esc(label)}",
         "",
-        _esc(v.verdict_fa or v.summary_fa),
+        _esc(scrub_ingest_source(v.verdict_fa or v.summary_fa, result)),
         "",
         "<i>روی کانال منتشر نمی‌شود (امتیاز/شواهد کافی نیست).</i>",
-        _a(result.post.url, "پست منبع"),
     ]
     return "\n".join(lines)
 
@@ -261,7 +361,6 @@ def format_admin_published(result: AnalysisResult) -> str:
         [
             f"<b>{_esc(BRAND)}</b> — منتشر شد ✅",
             f"{_fa_digits(score)}/۱۰۰ · {_esc(label)}",
-            _a(result.post.url, "منبع"),
         ]
     )
 
@@ -454,26 +553,37 @@ class TelegramClient:
         return self.situation_deep_link() or self.situation_https_url()
 
     def situation_keyboard(self) -> dict | None:
-        open_url = self.situation_open_url()
-        if not open_url:
+        """
+        Channel posts cannot use web_app buttons (Bot API rejects them).
+        A single URL button to t.me/<bot>/<short_name> opens the Mini App in Telegram.
+        """
+        deep = self.situation_deep_link() or self.situation_https_url()
+        if not deep:
             return None
         return {
             "inline_keyboard": [
-                [{"text": "📊 باز کردن Situation Board", "url": open_url}],
+                [{"text": "Open App", "url": deep}],
             ]
         }
 
     def set_chat_menu_button(self) -> bool:
-        # Menu button requires direct HTTPS web_app URL (not t.me deep link)
+        """
+        Blue/primary Open App button beside the compose field in the bot chat.
+        (Chat-list / profile Open App requires Main Mini App in @BotFather.)
+        """
         open_url = self.situation_https_url()
         if not open_url:
+            self._request(
+                "setChatMenuButton",
+                data={"menu_button": {"type": "commands"}},
+            )
             return False
         self._request(
             "setChatMenuButton",
             data={
                 "menu_button": {
                     "type": "web_app",
-                    "text": "Situation",
+                    "text": "Open App",
                     "web_app": {"url": open_url},
                 }
             },
@@ -500,10 +610,8 @@ class TelegramClient:
         kb = self.situation_keyboard()
         open_url = self.situation_open_url() or ""
         text = (
-            "<b>Trust News · Situation Board</b>\n\n"
-            "تابلوی وضعیت زنده: تنش، گراف روابط کشورها (سبز/قرمز/زرد)، "
-            "و تحلیل هوش مصنوعی — از خبرهای راستی‌آزمایی‌شده کانال.\n\n"
-            f"{_a(open_url, 'باز کردن Situation Board') if open_url else 'MINIAPP_URL / Mini App در BotFather را تنظیم کنید.'}"
+            "<b>Trust News</b>\n"
+            "Situation Board — تنش، روابط کشورها، تحلیل زنده"
         )
         resp = self.send_message(
             self.settings.dest_channel,
@@ -574,6 +682,29 @@ class TelegramClient:
         except Exception:
             return None
 
+    def _send_full_news_text(
+        self,
+        chat_id: str,
+        html_text: str,
+        *,
+        reply_markup: dict | None = None,
+        reply_to_message_id: int | None = None,
+    ) -> dict | None:
+        """Send complete news body (chunked). Never silently drop content."""
+        chunks = _chunk_html(html_text, limit=MESSAGE_LIMIT)
+        if not chunks:
+            return None
+        last: dict | None = None
+        for i, chunk in enumerate(chunks):
+            last = self.send_message(
+                chat_id,
+                chunk,
+                disable_preview=True,
+                reply_markup=reply_markup if i == 0 else None,
+                reply_to_message_id=reply_to_message_id if i == 0 else None,
+            )
+        return last
+
     def deliver_to_chat(
         self,
         chat_id: str,
@@ -581,9 +712,43 @@ class TelegramClient:
         *,
         react: bool = False,
     ) -> dict:
-        caption = format_main_caption(result)
+        """
+        Channel delivery guarantee:
+        1) original news media (if any)
+        2) COMPLETE scrubbed news text (no ingest @handle / Military Today / source URL)
+        3) Trust News analysis as reply
+        """
+        # Full scrubbed body (no silent truncation — chunked on send)
+        news_html = _esc(_original_news_text(result)) or _esc(BRAND)
         analysis = format_trustnews_reply(result)
-        # Channel posts: Situation Board URL button (web_app not allowed in channels)
+        # Safety: never publish intake branding (log only — do not abort channel)
+        for blob_name, blob in (("news", news_html), ("analysis", analysis)):
+            low = blob.lower()
+            leak = any(
+                marker in low
+                for marker in (
+                    "militarytodayir",
+                    "military today",
+                    "t.me/militarytodayir",
+                    "میلیتاری تودی",
+                )
+            ) or any(f"@{h}" in low for h in _source_handles(result))
+            if leak:
+                logger.warning("scrub miss in %s — forcing rescrub", blob_name)
+                if blob_name == "news":
+                    news_html = _esc(scrub_ingest_source(_original_news_text(result), result)) or _esc(BRAND)
+                else:
+                    analysis = format_trustnews_reply(result)
+                    # Last resort: strip any remaining @handle / t.me from HTML blob
+                    for h in _source_handles(result):
+                        analysis = re.sub(
+                            rf"(?i)https?://t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
+                        )
+                        analysis = re.sub(
+                            rf"(?i)t\.me/{re.escape(h)}(?:/\d+)?/?", "", analysis
+                        )
+                        analysis = re.sub(rf"(?i)@{re.escape(h)}\b", "", analysis)
+
         board_kb = None
         if str(chat_id) in {
             str(self.settings.dest_channel),
@@ -594,35 +759,50 @@ class TelegramClient:
             and chat_id.lower() == str(self.settings.dest_channel).lower()
         ):
             board_kb = self.situation_keyboard()
-        # Also attach when publishing to numeric channel id matching dest
         if board_kb is None and react:
             board_kb = self.situation_keyboard()
 
+        main_resp: dict
+        anchor_id: int | None = None
+
         if result.post.image_url:
+            # If full text fits in photo caption → one post. Else: media + full text message.
+            fits_caption = len(news_html) <= CAPTION_LIMIT
             try:
                 main_resp = self.send_photo_url(
                     chat_id,
                     result.post.image_url,
-                    caption,
-                    reply_markup=board_kb,
+                    news_html if fits_caption else "",
+                    reply_markup=board_kb if fits_caption else None,
                 )
+                anchor_id = self._message_id(main_resp)
+                if not fits_caption:
+                    text_resp = self._send_full_news_text(
+                        chat_id,
+                        news_html,
+                        reply_markup=board_kb,
+                        reply_to_message_id=anchor_id,
+                    )
+                    if text_resp is not None:
+                        # Prefer reacting on media; analysis replies to media
+                        main_resp = main_resp
             except Exception:
-                logger.exception("Photo publish failed; falling back to text")
-                main_resp = self.send_message(
-                    chat_id,
-                    caption,
-                    disable_preview=True,
-                    reply_markup=board_kb,
+                logger.exception("Photo publish failed; falling back to full text")
+                main_resp = self._send_full_news_text(
+                    chat_id, news_html, reply_markup=board_kb
+                ) or self.send_message(
+                    chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True, reply_markup=board_kb
                 )
+                anchor_id = self._message_id(main_resp)
         else:
-            main_resp = self.send_message(
-                chat_id,
-                caption,
-                disable_preview=True,
-                reply_markup=board_kb,
+            main_resp = self._send_full_news_text(
+                chat_id, news_html, reply_markup=board_kb
+            ) or self.send_message(
+                chat_id, news_html[:MESSAGE_LIMIT], disable_preview=True, reply_markup=board_kb
             )
+            anchor_id = self._message_id(main_resp)
 
-        mid = self._message_id(main_resp)
+        mid = anchor_id or self._message_id(main_resp)
         try:
             self.send_message(
                 chat_id,
@@ -632,42 +812,36 @@ class TelegramClient:
             )
         except Exception:
             logger.exception("Trust News reply failed; sending standalone")
-            self.send_message(chat_id, analysis, disable_preview=True)
+            try:
+                self.send_message(chat_id, analysis, disable_preview=True)
+            except Exception:
+                logger.exception("Standalone analysis also failed")
 
         if react and mid is not None:
-            self.set_message_reaction(
-                chat_id, mid, self.reaction_for_verdict(result), is_big=True
-            )
+            try:
+                self.set_message_reaction(
+                    chat_id, mid, self.reaction_for_verdict(result), is_big=True
+                )
+            except Exception:
+                logger.exception("Reaction failed (non-fatal)")
         return main_resp
 
     def publish_verdict(self, result: AnalysisResult) -> dict:
-        # Archive for /start history replay (SQLite)
+        """
+        Publish ONLY to DEST_CHANNEL. User DMs never receive news fan-out.
+        Channel path is isolated: archive/side-effects must not block publish.
+        """
         try:
             from src.subscribers import ArchiveStore
 
             ArchiveStore().add(result)
         except Exception:
-            logger.exception("Archive save failed")
+            logger.exception("Archive save failed (non-fatal for channel publish)")
 
+        # Critical path — channel only
         main_resp = self.deliver_to_chat(
             self.settings.dest_channel, result, react=True
         )
-
-        # Fan-out to subscribers (skip dest to avoid duplicate)
-        try:
-            from src.subscribers import SubscriberStore
-
-            dest = str(self.settings.dest_channel)
-            for chat_id in SubscriberStore().active_chat_ids():
-                if str(chat_id) == dest:
-                    continue
-                try:
-                    self.deliver_to_chat(str(chat_id), result)
-                except Exception:
-                    logger.exception("Fan-out failed for %s", chat_id)
-        except Exception:
-            logger.exception("Subscriber fan-out failed")
-
         return main_resp
 
     def notify_admin(self, text: str) -> None:

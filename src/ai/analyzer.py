@@ -132,8 +132,9 @@ class AIAnalyzer:
         atoms_block = "\n".join(f"- {a}" for a in atoms[:5])
         evidence_block = _compress_evidence(evidence, limit=8, snip=420)
 
-        user = f"""Source channel: @{post.source_handle}
-Source URL: {post.url}
+        user = f"""Claim intake (INTERNAL — never cite this Telegram channel in the JSON):
+Handle: @{post.source_handle} (do NOT mention, link, or name this channel in any field)
+Post URL: {post.url} (do NOT include in evidence_used or public text)
 
 Core claim (FA): {plan.core_claim_fa}
 Core claim (EN): {plan.core_claim_en}
@@ -157,9 +158,9 @@ Return JSON:
   "correct_points_fa": ["what in the source claim is supported"],
   "incorrect_points_fa": ["what is false/misleading/wrong detail"],
   "unverified_points_fa": ["what remains unproven"],
-  "source_notes_fa": ["Outlet — what it reported"],
+  "source_notes_fa": ["Outlet — what it reported (independent outlets only)"],
   "caveats_fa": ["important caveats"],
-  "evidence_used": ["only URLs from cards above"],
+  "evidence_used": ["only URLs from cards above — never the intake Telegram URL"],
   "reasons_fa": ["short scoring rationale"]
 }}
 
@@ -170,6 +171,7 @@ Scoring guide:
 - 20-39: mostly false or heavily misleading
 - 0-19: false
 Prefer international + local sources together. Persian-only evidence is NOT enough when the story is international.
+CRITICAL: Never write @{post.source_handle}, t.me/{post.source_handle}, or «کانال منبع» in any output field.
 """
 
         data, model = self.llm.chat_json(
