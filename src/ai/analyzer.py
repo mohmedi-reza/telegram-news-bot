@@ -9,42 +9,55 @@ import httpx
 from src.config import Settings
 from src.models import EvidenceItem, NewsPost, Verdict
 
-SYSTEM_PROMPT = """تو یک تحلیل‌گر و راستی‌آزمای خبر نظامی/سیاسی هستی.
-وظیفه‌ات: فقط بر اساس متن خبر و شواهد وب، حکم بدهی.
-قوانین:
-- اگر شواهد کافی نیست، unverified بده؛ حدس نزن.
-- نظر، تحلیل شخصی، طنز و شایعه را opinion یا unverified علامت بزن.
-- خبر درست را به فارسی خنثی، کوتاه و حرفه‌ای بازنویسی کن (۲ تا ۵ جمله).
-- در evidence_used فقط URLهای واقعی از لیست شواهد بگذار.
-- فقط JSON معتبر برگردان، بدون markdown.
+SYSTEM_PROMPT = """تو یک راستی‌آزمای حرفه‌ای خبر نظامی/سیاسی هستی؛ خروجی‌ات باید شبیه یک فکت‌چک کامل باشد نه یک بازنویسی کوتاه.
+
+قوانین سخت:
+1) فقط بر اساس متن خبر منبع + شواهد وب حکم بده. چیزی که در شواهد نیست را اختراع نکن.
+2) اگر شواهد کافی نیست → unverified (حدس نزن).
+3) اگر خبر درست است ولی جزئیات مهم/nuance دارد، حتماً بگو: اصل خبر درست است، اما …
+4) نقل‌قول‌ها را فقط وقتی بنویس که در snippet/متن شواهد آمده باشد (یا نقل‌قول نزدیک با ذکر منبع).
+5) منابع را با نام رسانه بنویس (مثلاً Times of Israel، Ynet، العربیه) نه فقط URL.
+6) نظر/تحلیل کانال را از خبر قابل‌تأیید جدا کن.
+7) فقط JSON معتبر برگردان، بدون markdown.
 """
 
 
 def _build_user_prompt(post: NewsPost, evidence: list[EvidenceItem]) -> str:
     evidence_lines = []
     for i, e in enumerate(evidence, 1):
+        snippet = (e.snippet or "").strip()
+        if len(snippet) > 900:
+            snippet = snippet[:900] + "…"
         evidence_lines.append(
-            f"{i}. [{e.provider}] {e.title}\n   URL: {e.url}\n   Snippet: {e.snippet[:280]}"
+            f"{i}. [{e.provider}] {e.title}\n"
+            f"   URL: {e.url}\n"
+            f"   Content: {snippet or '(بدون متن)'}"
         )
     evidence_block = "\n".join(evidence_lines) if evidence_lines else "(هیچ شاهدی پیدا نشد)"
-    return f"""خبر منبع (@{post.source_handle}):
+    return f"""ادعای کانال منبع (@{post.source_handle}):
 {post.text}
 
-لینک اصلی: {post.url}
+لینک پست: {post.url}
 
-شواهد وب:
+شواهد وب (عنوان + متن استخراج‌شده):
 {evidence_block}
 
-خروجی JSON با این کلیدها:
+یک فکت‌چک کامل به فارسی بنویس و فقط JSON زیر را برگردان:
 {{
   "label": "verified|likely_true|unverified|likely_false|false|opinion",
   "confidence": 0-100,
-  "summary_fa": "خلاصه کوتاه فارسی",
-  "rewritten_fa": "بازنویسی خنثی فارسی برای انتشار",
-  "reasons_fa": ["دلیل1", "دلیل2"],
-  "caveats_fa": ["نکته احتیاطی"],
-  "evidence_used": ["url1", "url2"]
+  "verdict_fa": "پاسخ مستقیم ۱–۲ جمله‌ای مثل: بله اصل خبر تأیید شده؛ اما … / خیر… / هنوز تأیید نشده…",
+  "summary_fa": "بازنویسی خنثی ادعای اصلی در ۱ جمله",
+  "context_fa": "چه اتفاقی افتاد: زمینه، کجا گفته شد، کی گفته، در پاسخ به چه چیزی (۳ تا ۷ جمله؛ جزئیات مهم را حذف نکن)",
+  "quotes_fa": ["نقل‌قول دقیق یا نزدیک از شواهد، در صورت وجود"],
+  "rewritten_fa": "متن کوتاه خنثی برای کپشن عکس (۲ تا ۴ جمله؛ بدون لیست)",
+  "reasons_fa": ["چرا این حکم را دادی — هر مورد یک دلیل مشخص با ارجاع به منبع"],
+  "source_notes_fa": ["نام رسانه — چه چیزی را گزارش کرده (حداکثر ۶ مورد از معتبرترین‌ها)"],
+  "caveats_fa": ["نکته احتیاطی / nuance / چیزی که کانال نگفته"],
+  "evidence_used": ["فقط URLهای واقعی از لیست شواهد بالا"]
 }}
+
+استاندارد کیفیت: اگر کسی فکت‌چک حرفه‌ای خوانده، باید بعد از خواندن بداند اصل ادعا درست است یا نه، nuance چیست، چه نقل‌قول‌هایی هست، و کدام رسانه‌ها تأیید کرده‌اند.
 """
 
 
@@ -60,6 +73,14 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(text[start : end + 1])
 
 
+def _as_list(value: Any, *, limit: int) -> list[str]:
+    if not value:
+        return []
+    if isinstance(value, str):
+        return [value.strip()][:limit] if value.strip() else []
+    return [str(x).strip() for x in value if str(x).strip()][:limit]
+
+
 def _to_verdict(data: dict[str, Any]) -> Verdict:
     label = str(data.get("label", "unverified")).lower().strip()
     allowed = {"verified", "likely_true", "unverified", "likely_false", "false", "opinion"}
@@ -67,14 +88,25 @@ def _to_verdict(data: dict[str, Any]) -> Verdict:
         label = "unverified"
     confidence = int(data.get("confidence", 0))
     confidence = max(0, min(100, confidence))
+
+    summary = str(data.get("summary_fa") or "").strip() or "تحلیل موجود نیست."
+    rewritten = str(data.get("rewritten_fa") or "").strip() or summary
+    verdict_fa = str(data.get("verdict_fa") or "").strip()
+    if not verdict_fa:
+        verdict_fa = summary
+
     return Verdict(
         label=label,  # type: ignore[arg-type]
         confidence=confidence,
-        summary_fa=str(data.get("summary_fa") or "").strip() or "تحلیل موجود نیست.",
-        rewritten_fa=str(data.get("rewritten_fa") or "").strip() or str(data.get("summary_fa") or "").strip(),
-        reasons_fa=[str(x) for x in (data.get("reasons_fa") or [])][:6],
-        caveats_fa=[str(x) for x in (data.get("caveats_fa") or [])][:6],
-        evidence_used=[str(x) for x in (data.get("evidence_used") or [])][:8],
+        verdict_fa=verdict_fa,
+        summary_fa=summary,
+        context_fa=str(data.get("context_fa") or "").strip(),
+        quotes_fa=_as_list(data.get("quotes_fa"), limit=5),
+        rewritten_fa=rewritten,
+        reasons_fa=_as_list(data.get("reasons_fa"), limit=8),
+        source_notes_fa=_as_list(data.get("source_notes_fa"), limit=6),
+        caveats_fa=_as_list(data.get("caveats_fa"), limit=6),
+        evidence_used=_as_list(data.get("evidence_used"), limit=8),
     )
 
 
@@ -138,13 +170,12 @@ class AIAnalyzer:
         payload = {
             "model": model,
             "messages": messages,
-            "temperature": 0.1,
+            "temperature": 0.15,
             "response_format": {"type": "json_object"},
         }
-        with httpx.Client(timeout=90.0) as client:
+        with httpx.Client(timeout=120.0) as client:
             resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
             if resp.status_code >= 400:
-                # Some free models reject response_format
                 payload.pop("response_format", None)
                 resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
             resp.raise_for_status()
@@ -163,11 +194,11 @@ class AIAnalyzer:
             "system_instruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {
-                "temperature": 0.1,
+                "temperature": 0.15,
                 "responseMimeType": "application/json",
             },
         }
-        with httpx.Client(timeout=90.0) as client:
+        with httpx.Client(timeout=120.0) as client:
             resp = client.post(url, params={"key": self.settings.gemini_api_key}, json=payload)
             resp.raise_for_status()
             data = resp.json()

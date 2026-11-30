@@ -72,6 +72,7 @@ def _evidence_links(result: AnalysisResult, *, limit: int = 5) -> list[EvidenceI
 
 
 def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
+    """Full fact-check style post (ChatGPT-depth), for sendMessage follow-up."""
     v = result.verdict
     label = LABEL_FA.get(v.label, v.label)
     source = result.post.source_handle.lstrip("@")
@@ -79,40 +80,62 @@ def format_post_html(result: AnalysisResult, *, compact: bool = False) -> str:
     lines = [
         f"<b>{_esc(label)}</b>  ·  اطمینان <b>{v.confidence}%</b>",
         "",
-        _esc(v.rewritten_fa).strip(),
+        f"<b>حکم</b>",
+        _esc(v.verdict_fa or v.summary_fa).strip(),
     ]
 
-    if v.summary_fa and v.summary_fa.strip() != v.rewritten_fa.strip():
-        lines += ["", f"<b>خلاصه راستی‌آزمایی</b>", _esc(v.summary_fa).strip()]
+    if v.summary_fa and v.summary_fa.strip() not in {(v.verdict_fa or "").strip(), (v.rewritten_fa or "").strip()}:
+        lines += ["", f"<b>ادعا</b>", _esc(v.summary_fa).strip()]
 
-    if v.reasons_fa and not compact:
-        lines += ["", "<b>دلایل</b>"]
-        for r in v.reasons_fa[:3]:
-            lines.append(f"• {_esc(r)}")
+    if v.context_fa and not compact:
+        lines += ["", "<b>چه اتفاقی افتاد؟</b>", _esc(v.context_fa).strip()]
+
+    if v.quotes_fa and not compact:
+        lines += ["", "<b>نقل‌قول‌ها</b>"]
+        for q in v.quotes_fa[:4]:
+            lines.append(f"«{_esc(q)}»")
+
+    if v.source_notes_fa and not compact:
+        lines += ["", "<b>منابع تأییدکننده</b>"]
+        for note in v.source_notes_fa[:5]:
+            lines.append(f"• {_esc(note)}")
+    elif not compact:
+        evidence = _evidence_links(result, limit=5)
+        if evidence:
+            lines += ["", "<b>منابع بررسی‌شده</b>"]
+            for i, e in enumerate(evidence, 1):
+                title = (e.title or _host(e.url)).strip()
+                if len(title) > 70:
+                    title = title[:67] + "…"
+                lines.append(f"{i}. {_a(e.url, title)}")
 
     if v.caveats_fa:
-        lines += ["", "<b>نکات</b>"]
-        for c in v.caveats_fa[:2]:
+        lines += ["", "<b>نکات مهم</b>"]
+        for c in v.caveats_fa[:3]:
             lines.append(f"• {_esc(c)}")
 
-    evidence = _evidence_links(result, limit=4 if compact else 5)
-    if evidence:
-        lines += ["", "<b>منابع بررسی‌شده</b>"]
-        for i, e in enumerate(evidence, 1):
-            title = (e.title or _host(e.url)).strip()
-            if len(title) > 70:
-                title = title[:67] + "…"
-            lines.append(f"{i}. {_a(e.url, title)}")
+    if v.reasons_fa and not compact and not v.source_notes_fa:
+        lines += ["", "<b>دلایل</b>"]
+        for r in v.reasons_fa[:4]:
+            lines.append(f"• {_esc(r)}")
 
-    if result.search_queries and not compact:
-        q = result.search_queries[0]
-        lines += ["", f"<i>جستجو:</i> <code>{_esc(q[:80])}</code>"]
+    # Always link cited URLs when we have source notes (notes are text-only)
+    if v.source_notes_fa and not compact:
+        evidence = _evidence_links(result, limit=5)
+        if evidence:
+            lines += ["", "<b>لینک منابع</b>"]
+            for i, e in enumerate(evidence, 1):
+                title = (e.title or _host(e.url)).strip()
+                if len(title) > 60:
+                    title = title[:57] + "…"
+                lines.append(f"{i}. {_a(e.url, title)}")
 
     lines += [
         "",
-        f"📌 منبع: {_a(result.post.url, '@' + source)}",
+        f"📌 منبع ادعا: {_a(result.post.url, '@' + source)}",
     ]
-    return "\n".join(lines).strip()
+    text = "\n".join(lines).strip()
+    return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
 
 def format_photo_caption(result: AnalysisResult) -> str:
@@ -135,13 +158,18 @@ def format_photo_caption(result: AnalysisResult) -> str:
                 parts.append(f"{i}. {_a(e.url, title)}")
         return "\n".join(parts) + footer
 
-    body = v.rewritten_fa.strip()
-    for max_body, ev_n in ((380, 3), (280, 2), (180, 1), (120, 0)):
+    # Prefer verdict line + short rewrite for caption
+    body = (v.verdict_fa or "").strip()
+    if v.rewritten_fa and v.rewritten_fa.strip() not in body:
+        body = (body + "\n\n" + v.rewritten_fa.strip()).strip() if body else v.rewritten_fa.strip()
+    if not body:
+        body = v.summary_fa.strip()
+
+    for max_body, ev_n in ((420, 3), (300, 2), (200, 1), (140, 0)):
         trimmed = body if len(body) <= max_body else body[: max_body - 1] + "…"
         caption = build(trimmed, ev_n)
         if len(caption) <= CAPTION_LIMIT:
             return caption
-    # Extreme fallback: header + source only
     return (header + footer.strip()).strip()[:CAPTION_LIMIT]
 
 
@@ -152,17 +180,16 @@ def format_admin_html(result: AnalysisResult) -> str:
     lines = [
         f"<b>رد شد</b> — {_esc(label)} ({v.confidence}%)",
         "",
-        _esc(v.summary_fa),
-        "",
-        _a(result.post.url, "مشاهده پست اصلی"),
+        _esc(v.verdict_fa or v.summary_fa),
     ]
+    if v.caveats_fa:
+        lines += ["", _esc(v.caveats_fa[0])]
+    lines += ["", _a(result.post.url, "مشاهده پست اصلی")]
     if evidence:
         lines += ["", "<b>منابع پیدا شده</b>"]
         for e in evidence:
             title = (e.title or _host(e.url))[:60]
             lines.append(f"• {_a(e.url, title)}")
-    if result.search_queries:
-        lines += ["", f"<i>query:</i> <code>{_esc(result.search_queries[0][:90])}</code>"]
     return "\n".join(lines)
 
 
