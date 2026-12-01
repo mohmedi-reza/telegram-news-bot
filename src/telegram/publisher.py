@@ -466,14 +466,29 @@ def format_admin_published(result: AnalysisResult) -> str:
     )
 
 
+CHANNEL_TITLE = "Trust News"
+
+# Max 255 chars. Keep Mini App deep link so profile “About” opens the board.
 CHANNEL_DESCRIPTION = (
-    "راستی‌آزمایی خبرهای نظامی توسط Trust News\n"
-    "Situation Board: شبکهٔ عصبی تنش و تحلیل روزانه AI\n"
-    "کامنت و ری‌اکشن فعال است"
+    "راستی‌آزمایی خبرهای نظامی · تحلیل AI · Situation Board\n"
+    "کامنت و ری‌اکشن فعال\n"
+    "https://t.me/trust_news_bot/situation"
 )
 
-# Emoji reactions allowed by Telegram for bots (subset curated for news)
-DEFAULT_CHANNEL_REACTIONS = ("👍", "👎", "🔥", "💯", "🤔", "🤯", "👏", "❤")
+# Curated free emoji set — engaging for news without spammy clutter
+DEFAULT_CHANNEL_REACTIONS = (
+    "👍",
+    "👎",
+    "🔥",
+    "❤",
+    "🤯",
+    "🤔",
+    "👏",
+    "💯",
+    "🕊",
+    "⚡",
+    "🎯",
+)
 
 
 class TelegramClient:
@@ -506,6 +521,11 @@ class TelegramClient:
     def get_me(self) -> dict:
         return self._request("getMe")["result"]
 
+    def set_chat_title(self, title: str, *, chat_id: str | None = None) -> bool:
+        cid = chat_id or self.settings.dest_channel
+        self._request("setChatTitle", data={"chat_id": cid, "title": title[:128]})
+        return True
+
     def set_chat_description(self, description: str, *, chat_id: str | None = None) -> bool:
         cid = chat_id or self.settings.dest_channel
         self._request(
@@ -513,6 +533,41 @@ class TelegramClient:
             data={"chat_id": cid, "description": description[:255]},
         )
         return True
+
+    def sync_bot_profile(self) -> dict:
+        """Free Bot API profile polish shown in search / share cards."""
+        deep = self.situation_deep_link() or self.situation_https_url() or ""
+        description = (
+            "Independent military news fact-checking by Trust News.\n"
+            "AI verdicts, evidence links, and a live Situation Board."
+        )
+        if deep:
+            description = f"{description}\n{deep}"
+        short = "Trust News — راستی‌آزمایی خبر + Situation Board زنده"
+        out: dict = {}
+        try:
+            self._request("setMyName", data={"name": "Trust News"})
+            out["name"] = True
+        except Exception as exc:
+            out["name"] = str(exc)
+        try:
+            self._request("setMyDescription", data={"description": description[:512]})
+            out["description"] = True
+        except Exception as exc:
+            out["description"] = str(exc)
+        try:
+            self._request(
+                "setMyShortDescription",
+                data={"short_description": short[:120]},
+            )
+            out["short_description"] = True
+        except Exception as exc:
+            out["short_description"] = str(exc)
+        try:
+            out["menu_button"] = self.set_chat_menu_button()
+        except Exception as exc:
+            out["menu_button"] = str(exc)
+        return out
 
     def set_message_reaction(
         self,
@@ -572,8 +627,17 @@ class TelegramClient:
                 f"(status={status})."
             )
 
+        title_ok = False
         desc_ok = False
         if can_edit:
+            try:
+                self.set_chat_title(CHANNEL_TITLE)
+                title_ok = True
+            except Exception as exc:
+                if "not modified" in str(exc).lower():
+                    title_ok = True
+                else:
+                    logger.exception("setChatTitle failed")
             try:
                 self.set_chat_description(CHANNEL_DESCRIPTION)
                 desc_ok = True
@@ -584,28 +648,64 @@ class TelegramClient:
                 else:
                     logger.exception("setChatDescription failed")
 
+        bot_profile = {}
+        try:
+            bot_profile = self.sync_bot_profile()
+        except Exception:
+            logger.exception("sync_bot_profile failed")
+
+        # Refresh after edits
+        try:
+            chat = self.get_chat()
+        except Exception:
+            pass
+
         linked = chat.get("linked_chat_id")
         available = chat.get("available_reactions")
+        # Bot API: omitted/None => all allowed. Some clients also return [] +
+        # max_reaction_count>0 while Telegram UI shows "Reactions · All".
+        max_react = int(chat.get("max_reaction_count") or 0)
+        reactions_on = available is None or (
+            isinstance(available, list) and (len(available) > 0 or max_react > 0)
+        )
         report = {
             "channel_id": chat.get("id"),
             "username": chat.get("username"),
             "title": chat.get("title"),
+            "invite_link": chat.get("invite_link"),
+            "public_url": f"https://t.me/{chat.get('username')}" if chat.get("username") else None,
+            "miniapp_url": self.situation_deep_link() or self.situation_https_url(),
             "bot": me.get("username"),
             "bot_status": status,
             "can_post": can_post,
             "can_change_info": can_edit,
+            "title_updated": title_ok,
             "description_updated": desc_ok,
+            "description": chat.get("description"),
+            "bot_profile": bot_profile,
             "discussion_linked": bool(linked),
             "linked_chat_id": linked,
             "available_reactions": available,
+            "reactions_enabled": reactions_on,
+            "gifts_enabled": bool(chat.get("can_send_gift")),
+            "paid_media_enabled": bool(chat.get("can_send_paid_media")),
             "reactions_ui_hint": (
-                "در تلگرام: کانال → Manage → Reactions → روشن کن "
+                "در تلگرام: کانال → Manage channel → Reactions → All / Selected "
                 f"({', '.join(DEFAULT_CHANNEL_REACTIONS)})"
             ),
             "comments_ui_hint": (
                 "در تلگرام: کانال → Manage → Discussion → "
                 "Create/Link a group تا دکمه Comments زیر پست‌ها فعال شود"
             ),
+            "free_features": {
+                "public_username": bool(chat.get("username")),
+                "comments_discussion": bool(linked),
+                "reactions": reactions_on,
+                "gifts": bool(chat.get("can_send_gift")),
+                "pinned_message": bool(chat.get("pinned_message")),
+                "mini_app_link_in_about": "t.me/trust_news_bot/situation"
+                in (chat.get("description") or ""),
+            },
         }
         return report
 

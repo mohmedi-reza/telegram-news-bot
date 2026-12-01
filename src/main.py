@@ -128,17 +128,25 @@ def cmd_setup_channel(_: argparse.Namespace) -> int:
     tg = TelegramClient(settings)
     report = tg.setup_dest_channel()
     print(f"channel: @{report.get('username')} ({report.get('channel_id')})")
-    print(f"title: {report.get('title')}")
+    print(f"title: {report.get('title')} (updated={report.get('title_updated')})")
+    print(f"public: {report.get('public_url')}")
+    print(f"invite: {report.get('invite_link')}")
+    print(f"miniapp: {report.get('miniapp_url')}")
     print(f"bot: @{report.get('bot')} status={report.get('bot_status')} can_post={report.get('can_post')}")
     print(f"description_updated: {report.get('description_updated')}")
+    print(f"description:\n{report.get('description')}\n")
+    print(f"bot_profile: {report.get('bot_profile')}")
     print(f"discussion_linked: {report.get('discussion_linked')} linked_chat_id={report.get('linked_chat_id')}")
-    print(f"available_reactions: {report.get('available_reactions')}")
+    print(f"reactions_enabled: {report.get('reactions_enabled')} raw={report.get('available_reactions')}")
+    print(f"free_features: {report.get('free_features')}")
     print()
-    print("چک‌لیست دستی در تلگرام (یک‌بار):")
+    print("چک‌لیست دستی در تلگرام (یک‌بار برای گزینه‌هایی که Bot API نمی‌تواند):")
     print(f"- Reactions: {report.get('reactions_ui_hint')}")
-    print(f"- Comments:  {report.get('comments_ui_hint')}")
     if not report.get("discussion_linked"):
+        print(f"- Comments:  {report.get('comments_ui_hint')}")
         print("\n⚠️  گروه بحث هنوز وصل نیست — دکمه Comments زیر پست‌ها ظاهر نمی‌شود.")
+    elif not report.get("reactions_enabled"):
+        print("\n⚠️  ری‌اکشن هنوز خاموش است — از Manage channel → Reactions روشن کن.")
     return 0
 
 
