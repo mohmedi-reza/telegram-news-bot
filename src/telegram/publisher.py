@@ -468,11 +468,12 @@ def format_admin_published(result: AnalysisResult) -> str:
 
 CHANNEL_TITLE = "Trust News"
 
-# Max 255 chars. Keep Mini App deep link so profile “About” opens the board.
+# Max 255 chars. Natural About copy + Mini App deep link.
 CHANNEL_DESCRIPTION = (
-    "راستی‌آزمایی خبرهای نظامی · تحلیل AI · Situation Board\n"
-    "کامنت و ری‌اکشن فعال\n"
-    "https://t.me/trust_news_bot/situation"
+    "خبر نظامی را با سند می‌سنجیم؛ نه با تیتر.\n"
+    "\n"
+    "شواهد مستقل، حکم شفاف، و نقشهٔ زندهٔ تنش کشورها.\n"
+    "t.me/trust_news_bot/situation"
 )
 
 # Curated free emoji set — engaging for news without spammy clutter
@@ -538,12 +539,12 @@ class TelegramClient:
         """Free Bot API profile polish shown in search / share cards."""
         deep = self.situation_deep_link() or self.situation_https_url() or ""
         description = (
-            "Independent military news fact-checking by Trust News.\n"
-            "AI verdicts, evidence links, and a live Situation Board."
+            "Military claims, weighed with evidence — not headlines.\n"
+            "Clear verdicts, independent sources, live tension map."
         )
         if deep:
             description = f"{description}\n{deep}"
-        short = "Trust News — راستی‌آزمایی خبر + Situation Board زنده"
+        short = "راستی‌آزمایی خبر نظامی؛ سند، حکم، نقشه تنش"
         out: dict = {}
         try:
             self._request("setMyName", data={"name": "Trust News"})
