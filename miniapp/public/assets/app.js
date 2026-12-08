@@ -11,9 +11,76 @@
 
   let days = 7;
   let rawData = null;
-  const selectedActors = new Set();
+  /** Actors toggled OFF in the legend — default is visible. */
+  const actorOff = new Set();
+  /** Manual order inside each region bucket: { me: ['iran', …], … } */
+  let actorOrder = {};
   let kind = "all";
   let minStrength = 0;
+  const actorSortables = [];
+  const ACTOR_STORE_KEY = "trustnews.actorLayout.v1";
+
+  // Seed regions → display buckets the user asked for
+  const REGION_BUCKET = {
+    gulf: "me",
+    levant: "me",
+    europe: "europe",
+    east: "asia",
+    south: "asia",
+    west: "west",
+    other: "other",
+  };
+  const REGION_FA = {
+    me: "خاورمیانه",
+    europe: "اروپا",
+    asia: "آسیا",
+    west: "غرب",
+    other: "سایر",
+  };
+  const REGION_ORDER = ["me", "europe", "asia", "west", "other"];
+
+  function loadActorLayout() {
+    try {
+      const raw = localStorage.getItem(ACTOR_STORE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      actorOff.clear();
+      for (const id of data.off || []) actorOff.add(id);
+      actorOrder = data.order && typeof data.order === "object" ? data.order : {};
+    } catch (_) {
+      actorOrder = {};
+    }
+  }
+
+  function saveActorLayout() {
+    try {
+      localStorage.setItem(
+        ACTOR_STORE_KEY,
+        JSON.stringify({
+          off: [...actorOff],
+          order: actorOrder,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function actorBucket(node) {
+    const raw = (node.region || node.group || "other").toLowerCase();
+    return REGION_BUCKET[raw] || "other";
+  }
+
+  function sortCandidates(list, bucket) {
+    const pref = actorOrder[bucket] || [];
+    const rank = new Map(pref.map((id, i) => [id, i]));
+    return [...list].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id) : 1000;
+      const rb = rank.has(b.id) ? rank.get(b.id) : 1000;
+      if (ra !== rb) return ra - rb;
+      return (b.activation || 0) - (a.activation || 0);
+    });
+  }
+
+  loadActorLayout();
 
   const graph = new window.TrustNeuralGraph(document.getElementById("neural"));
 
@@ -43,7 +110,6 @@
     briefShifts: document.getElementById("briefShifts"),
     briefLinks: document.getElementById("briefLinks"),
     briefRisk: document.getElementById("briefRisk"),
-    actorFilters: document.getElementById("actorFilters"),
     actorLegend: document.getElementById("actorLegend"),
     minStrength: document.getElementById("minStrength"),
     minStrengthVal: document.getElementById("minStrengthVal"),
@@ -197,31 +263,52 @@
     }
   }
 
-  function linkedActorIdsForCurrentKind(graphData) {
+  function edgePower(e) {
+    const s = Number(e?.strength);
+    const m = Number(e?.match);
+    const vals = [s, m].filter((v) => Number.isFinite(v));
+    return vals.length ? Math.max(...vals) : 0;
+  }
+
+  function candidateActors(graphData) {
+    const nodes = graphData?.nodes || [];
     const edges = graphData?.edges || [];
-    if (kind === "all" && minStrength <= 0) return null;
-    const ids = new Set();
-    for (const e of edges) {
-      if (kind !== "all" && e.kind !== kind) continue;
-      if ((e.strength || e.match || 0) < minStrength) continue;
-      ids.add(e.source);
-      ids.add(e.target);
+    const kindActive = kind !== "all";
+    const strengthActive = minStrength > 0;
+    if (!kindActive && !strengthActive) {
+      return nodes.filter((n) => (n.mentions || 0) > 0);
     }
-    return ids;
+    const linked = new Set();
+    for (const e of edges) {
+      if (kindActive && e.kind !== kind) continue;
+      if (strengthActive && edgePower(e) < minStrength) continue;
+      linked.add(e.source);
+      linked.add(e.target);
+    }
+    return nodes.filter((n) => linked.has(n.id));
+  }
+
+  function enabledActorSet(candidates) {
+    const enabled = new Set();
+    for (const n of candidates) {
+      if (!actorOff.has(n.id)) enabled.add(n.id);
+    }
+    return enabled;
   }
 
   function refreshGraph() {
     if (!rawData?.graph) return;
-    // Drop actor picks that don't belong to the active stance category.
-    const allowed = linkedActorIdsForCurrentKind(rawData.graph);
-    if (allowed) {
-      for (const id of [...selectedActors]) {
-        if (!allowed.has(id)) selectedActors.delete(id);
-      }
-    }
+    const candidates = candidateActors(rawData.graph);
+    const enabled = enabledActorSet(candidates);
     graph.setFilters({
       kind,
-      actors: selectedActors.size ? new Set(selectedActors) : null,
+      // null = همه روشن؛ فقط وقتی چیزی خاموش است فیلتر بازیگر فعال شود
+      actors:
+        actorOff.size === 0
+          ? null
+          : enabled.size
+            ? enabled
+            : new Set(["__none__"]),
       minStrength,
     });
     graph.applyFilters();
@@ -233,66 +320,105 @@
     if (el.synapseChip) {
       el.synapseChip.textContent = `${stats.synapses || 0} سیناپس`;
     }
-    // Actor chips + side legend follow the same filtered node set as the canvas.
-    renderActorFiltersFromNodes(graph.nodes);
-    renderLegendFromNodes(graph.nodes);
+    renderActorToggles(candidates);
     renderMatches(rawData);
   }
 
-  function visibleActorNodes(graphData) {
-    // Prefer live filtered graph nodes; fall back to mentioned actors.
-    if (graph?.nodes?.length) return [...graph.nodes];
-    return (graphData.nodes || []).filter((n) => (n.mentions || 0) > 0);
-  }
-
-  function renderActorFilters(graphData) {
-    renderActorFiltersFromNodes(visibleActorNodes(graphData));
-  }
-
-  function renderActorFiltersFromNodes(nodes) {
-    const list = [...(nodes || [])].sort(
-      (a, b) => (b.activation || 0) - (a.activation || 0)
-    );
-    // Drop actor selections that vanished under the current kind filter.
-    for (const id of [...selectedActors]) {
-      if (!list.some((n) => n.id === id)) selectedActors.delete(id);
+  function destroyActorSortables() {
+    while (actorSortables.length) {
+      const s = actorSortables.pop();
+      try {
+        s.destroy();
+      } catch (_) {}
     }
-    el.actorFilters.innerHTML = list
-      .map((n) => {
-        const on = selectedActors.size === 0 || selectedActors.has(n.id);
-        return `<button type="button" data-actor="${escAttr(n.id)}" class="${on && selectedActors.has(n.id) ? "active" : ""}">${flagHtml(n)} ${esc(n.label)}</button>`;
+  }
+
+  function persistRegionOrderFromDom() {
+    if (!el.actorLegend) return;
+    for (const listEl of el.actorLegend.querySelectorAll(".region-list")) {
+      const bucket = listEl.dataset.region;
+      if (!bucket) continue;
+      actorOrder[bucket] = [...listEl.querySelectorAll(".row[data-actor]")].map(
+        (row) => row.dataset.actor
+      );
+    }
+    saveActorLayout();
+  }
+
+  function renderActorToggles(candidates) {
+    if (!el.actorLegend) return;
+    destroyActorSortables();
+
+    const byBucket = {};
+    for (const n of candidates || []) {
+      const bucket = actorBucket(n);
+      (byBucket[bucket] || (byBucket[bucket] = [])).push(n);
+    }
+
+    const empty =
+      kind !== "all"
+        ? `در دسته «${kindFa[kind] || kind}» بازیگری نیست`
+        : "هنوز بازیگری از خبرها نیست";
+
+    const blocks = REGION_ORDER.filter((b) => (byBucket[b] || []).length)
+      .map((bucket) => {
+        const items = sortCandidates(byBucket[bucket], bucket);
+        const rows = items
+          .map((n) => {
+            const on = !actorOff.has(n.id);
+            return `<div class="row ${on ? "" : "off"}" data-actor="${escAttr(n.id)}">
+              <span class="drag-handle" aria-hidden="true">⋮⋮</span>
+              ${flagHtml(n)}
+              <span class="name">${esc(n.label)}</span>
+              <label class="switch" title="${on ? "نمایش در گراف" : "مخفی از گراف"}">
+                <input type="checkbox" data-actor-toggle="${escAttr(n.id)}" ${on ? "checked" : ""} />
+                <span></span>
+              </label>
+            </div>`;
+          })
+          .join("");
+        return `<section class="region-block" data-region="${escAttr(bucket)}">
+          <div class="region-title">${esc(REGION_FA[bucket] || bucket)}
+            <span class="region-count">${items.length}</span>
+          </div>
+          <div class="region-list" data-region="${escAttr(bucket)}">${rows}</div>
+        </section>`;
       })
       .join("");
-    el.actorFilters.onclick = (e) => {
-      const btn = e.target.closest("button[data-actor]");
-      if (!btn) return;
-      const id = btn.dataset.actor;
-      if (selectedActors.has(id)) selectedActors.delete(id);
-      else selectedActors.add(id);
-      for (const b of el.actorFilters.querySelectorAll("button")) {
-        b.classList.toggle("active", selectedActors.has(b.dataset.actor));
-      }
+
+    el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${
+      blocks || `<div class="row off">${empty}</div>`
+    }`;
+
+    el.actorLegend.onchange = (e) => {
+      const input = e.target.closest("input[data-actor-toggle]");
+      if (!input) return;
+      const id = input.dataset.actorToggle;
+      if (input.checked) actorOff.delete(id);
+      else actorOff.add(id);
+      saveActorLayout();
       refreshGraph();
     };
-  }
 
-  function renderLegendFromNodes(nodes) {
-    const list = [...(nodes || [])].sort(
-      (a, b) => (b.activation || 0) - (a.activation || 0)
-    );
-    const rows = list
-      .map((n) => {
-        const dim =
-          selectedActors.size > 0 && !selectedActors.has(n.id) ? "dim" : "";
-        return `<div class="row ${dim}">${flagHtml(n)}<span>${esc(n.label)}</span><span class="heat">${Math.round(n.heat || 0)}</span></div>`;
-      })
-      .join("");
-    if (el.actorLegend) {
-      const empty =
-        kind !== "all"
-          ? `در دسته «${kindFa[kind] || kind}» بازیگری نیست`
-          : "هنوز بازیگری از خبرها نیست";
-      el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${rows || `<div class="row dim">${empty}</div>`}`;
+    if (typeof Sortable === "undefined") return;
+    for (const listEl of el.actorLegend.querySelectorAll(".region-list")) {
+      actorSortables.push(
+        Sortable.create(listEl, {
+          animation: 150,
+          // Hold / long-press then drag — works on mobile WebViews
+          delay: 180,
+          delayOnTouchOnly: true,
+          touchStartThreshold: 4,
+          handle: ".drag-handle, .name, img, .emoji",
+          filter: ".switch, input",
+          preventOnFilter: true,
+          ghostClass: "row-ghost",
+          chosenClass: "row-chosen",
+          dragClass: "row-drag",
+          group: { name: listEl.dataset.region, pull: false, put: false },
+          onEnd: () => persistRegionOrderFromDom(),
+        })
+      );
     }
   }
 
@@ -300,10 +426,10 @@
     const g = data.graph || {};
     let edges = [...(g.edges || [])];
     if (kind !== "all") edges = edges.filter((e) => e.kind === kind);
-    if (minStrength) edges = edges.filter((e) => (e.strength || e.match || 0) >= minStrength);
-    if (selectedActors.size) {
+    if (minStrength) edges = edges.filter((e) => edgePower(e) >= minStrength);
+    if (actorOff.size) {
       edges = edges.filter(
-        (e) => selectedActors.has(e.source) || selectedActors.has(e.target)
+        (e) => !actorOff.has(e.source) && !actorOff.has(e.target)
       );
     }
     edges = edges.slice(0, 12);
@@ -364,22 +490,42 @@
     }
     if (el.topMetrics) el.topMetrics.dataset.band = band;
     const comps = data.tension_components || {};
+    const cov = data.window_coverage || {};
     const bits = [data.disclaimer_fa || data.disclaimer || ""];
-    if (comps.sample_size != null) {
+    if (comps.sample_size != null || cov.sample_size != null) {
+      const n = cov.sample_size ?? comps.sample_size;
       bits.push(
-        `نمونه ${comps.sample_size}` +
+        `نمونه ${n}` +
           (idxConf != null ? ` · اطمینان شاخص ${idxConf}٪` : "")
       );
     }
+    if (cov.partial && cov.coverage_days != null) {
+      bits.push(
+        `پوشش واقعی ~${Math.round(Number(cov.coverage_days))} روز از ${cov.requested_days || days}`
+      );
+    }
     el.disclaimer.textContent = bits.filter(Boolean).join(" · ");
+
+    // Dim 30d (etc.) when history is shorter than the selected window
+    const win = document.getElementById("windows");
+    if (win) {
+      for (const b of win.querySelectorAll("button[data-days]")) {
+        const need = Number(b.dataset.days);
+        const short =
+          cov.coverage_days != null && Number(cov.coverage_days) + 0.5 < need;
+        b.classList.toggle("partial", short && need !== days);
+        b.title = short
+          ? `داده فقط حدود ${Math.round(Number(cov.coverage_days))} روز است`
+          : "";
+      }
+    }
 
     const g = data.graph || {};
     const stats = g.stats || {};
     el.matchMean.textContent =
       stats.mean_match != null ? `${Math.round(stats.mean_match)}` : "—";
 
-    renderActorFilters(g);
-    renderLegend(g);
+    // setData → refreshGraph owns actor chips + legend (filtered).
     graph.setData(g).then(() => refreshGraph());
 
     const hz = data.hormuz || {};

@@ -120,19 +120,28 @@ class TrustNewsBot:
         band_fa = r.get("band_fa") or BAND_FA.get(band, band)
         idx_conf = r.get("index_confidence")
         comps = r.get("tension_components") or {}
+        cov = r.get("window_coverage") or {}
         stats = (r.get("graph") or {}).get("stats") or {}
         actors = len(r.get("actors") or [])
         edges = len((r.get("graph") or {}).get("edges") or [])
+        sample_n = comps.get("sample_size") or r.get("sample_size") or 0
         conf_line = (
-            f"اطمینان شاخص: {int(idx_conf)}٪ · نمونه {comps.get('sample_size') or r.get('sample_size') or 0}\n"
+            f"اطمینان شاخص: {int(idx_conf)}٪ · نمونه {sample_n}\n"
             if idx_conf is not None
             else ""
         )
+        cover_line = ""
+        if cov.get("partial") and cov.get("coverage_days") is not None:
+            cover_line = (
+                f"پوشش داده: ~{round(float(cov['coverage_days']))} روز "
+                f"(بازهٔ درخواستی ۷ روز)\n"
+            )
         text = (
             f"<b>وضعیت · ۷ روز</b>\n"
             f"تنش: <b>{pct}</b>/۱۰۰ · {BAND_FA.get(band, band)}\n"
             f"{band_fa}\n"
             f"{conf_line}"
+            f"{cover_line}"
             f"بازیگران: {actors} · روابط: {edges}\n"
             f"سیناپس: {stats.get('synapses') or 0}"
         )

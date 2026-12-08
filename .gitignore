@@ -16,3 +16,5 @@ data/logs/
 data/*.png
 *.session
 .DS_Store
+
+_site/

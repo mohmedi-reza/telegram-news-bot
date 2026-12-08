@@ -68,14 +68,14 @@ FLASHPOINT_PAIRS: tuple[tuple[frozenset[str], float], ...] = (
 BAND_THRESHOLDS = (
     (70.0, "critical", "بحرانی — سیگنال درگیری سنگین و پرتکرار"),
     (48.0, "elevated", "تنش — سیگنال درگیری بالاتر از سطح عادی"),
-    (26.0, "watch", "تحت‌نظر — سیگنال پراکنده یا ضعیف"),
+    (22.0, "watch", "تحت‌نظر — سیگنال پراکنده یا ضعیف"),
     (0.0, "calm", "آرام — خبر تنش‌زای جدی دیده نمی‌شود"),
 )
 
 _LABEL_TRUST = {
     "verified": 1.0,
     "likely_true": 0.88,
-    "unverified": 0.52,
+    "unverified": 0.58,
     "opinion": 0.34,
     "likely_false": 0.20,
     "false": 0.10,
@@ -205,14 +205,47 @@ def band_from_pct(pct: float) -> tuple[str, str]:
     return "calm", BAND_THRESHOLDS[-1][2]
 
 
+# Absolute calendar half-life so 7/14/30 differ by membership, not by
+# rescaling the same recent posts when history is still short.
+_RECENCY_HALF_LIFE_DAYS = 2.5
+
+
+def _recency_weight(*, age_days: float | None, rank: int, window_days: float) -> float:
+    """
+    Time-based decay by real age (days), independent of selected window length.
+
+    Window only decides which items are included; identical membership →
+    identical weights. Rank is a fallback when timestamps are missing.
+    """
+    window_days = max(1.0, float(window_days))
+    if age_days is None:
+        age_days = (rank / max(1, rank + 5)) * window_days
+    age_days = max(0.0, float(age_days))
+    return max(0.08, 0.5 ** (age_days / _RECENCY_HALF_LIFE_DAYS))
+
+
 def aggregate_escalation(
     item_rows: list[dict[str, Any]],
+    *,
+    window_days: float = 7.0,
 ) -> dict[str, Any]:
     """
     Build board-level escalation % from per-item tension rows.
 
-    Each row needs at least: item_tension, trust (optional), and is ordered newest-first.
+    Each row needs: item_tension, severity, trust; optional age_days.
+    Intensity is computed on conflict-bearing items only so soft news
+    does not dilute the index; prevalence uses the full window.
     """
+    empty = {
+        "mean_tension": 0.0,
+        "median_tension": 0.0,
+        "hot_share": 0.0,
+        "conflict_share": 0.0,
+        "mean_severity": 0.0,
+        "mean_trust": 0.0,
+        "sample_size": 0,
+        "conflict_n": 0,
+    }
     if not item_rows:
         band, band_fa = band_from_pct(0.0)
         return {
@@ -220,55 +253,70 @@ def aggregate_escalation(
             "band": band,
             "band_fa": band_fa,
             "index_confidence": 0,
-            "components": {
-                "mean_tension": 0.0,
-                "median_tension": 0.0,
-                "hot_share": 0.0,
-                "mean_severity": 0.0,
-                "mean_trust": 0.0,
-                "sample_size": 0,
-            },
+            "components": empty,
         }
 
     tensions: list[float] = []
     trusts: list[float] = []
     severities: list[float] = []
     weights: list[float] = []
+    conflict_flags: list[bool] = []
 
     for i, row in enumerate(item_rows):
         t = float(row.get("item_tension") or 0.0)
         trust = float(row.get("trust") if row.get("trust") is not None else 0.55)
         sev = float(row.get("severity") or 0.0)
-        # Recency × evidentiary trust
-        w = trust * (1.0 / (1.0 + i * 0.14))
+        age = row.get("age_days")
+        try:
+            age_f = float(age) if age is not None else None
+        except (TypeError, ValueError):
+            age_f = None
+        recency = _recency_weight(age_days=age_f, rank=i, window_days=window_days)
+        w = max(0.05, trust * recency)
         tensions.append(t)
         trusts.append(trust)
         severities.append(sev)
-        weights.append(max(0.05, w))
+        weights.append(w)
+        conflict_flags.append(sev >= 6.0 or t >= 5.0)
 
     wsum = sum(weights) or 1.0
-    mean_tension = sum(t * w for t, w in zip(tensions, weights)) / wsum
     mean_trust = sum(tr * w for tr, w in zip(trusts, weights)) / wsum
-    mean_severity = sum(s * w for s, w in zip(severities, weights)) / wsum
 
-    ordered = sorted(tensions)
-    mid = len(ordered) // 2
-    if len(ordered) % 2:
-        median_tension = ordered[mid]
+    conflict_idx = [i for i, flag in enumerate(conflict_flags) if flag]
+    conflict_w = sum(weights[i] for i in conflict_idx)
+    conflict_share = 100.0 * conflict_w / wsum
+
+    if conflict_idx:
+        # Emphasize hotter items so a few sharp signals are not drowned
+        # by many mild keyword hits.
+        emph = [
+            weights[i] * (1.0 + tensions[i] / 45.0) for i in conflict_idx
+        ]
+        e_sum = sum(emph) or 1.0
+        mean_tension = sum(tensions[i] * emph[j] for j, i in enumerate(conflict_idx)) / e_sum
+        mean_severity = (
+            sum(severities[i] * emph[j] for j, i in enumerate(conflict_idx)) / e_sum
+        )
+        ordered = sorted(tensions[i] for i in conflict_idx)
+        mid = len(ordered) // 2
+        if len(ordered) % 2:
+            median_tension = ordered[mid]
+        else:
+            median_tension = 0.5 * (ordered[mid - 1] + ordered[mid])
+        hot_w = sum(weights[i] for i in conflict_idx if tensions[i] >= 28.0)
+        hot_share = 100.0 * hot_w / wsum
     else:
-        median_tension = 0.5 * (ordered[mid - 1] + ordered[mid])
+        mean_tension = 0.0
+        median_tension = 0.0
+        mean_severity = 0.0
+        hot_share = 0.0
 
-    hot_w = sum(w for t, w in zip(tensions, weights) if t >= 28.0)
-    hot_share = 100.0 * hot_w / wsum
-
-    # Intensity + prevalence (Atlas-style share of hot coverage)
-    blended = 0.62 * mean_tension + 0.38 * hot_share
-    # Median pull: resists one-off spikes
-    blended = 0.78 * blended + 0.22 * median_tension
+    # Intensity among conflict news + how widespread conflict coverage is
+    blended = 0.60 * mean_tension + 0.25 * conflict_share + 0.15 * hot_share
+    blended = 0.85 * blended + 0.15 * median_tension
 
     n = len(item_rows)
-    # Small samples shrink toward a calm baseline instead of overclaiming.
-    baseline = 16.0
+    baseline = 14.0
     if n < 8:
         damp = n / 8.0
         blended = baseline * (1.0 - damp) + blended * damp
@@ -276,7 +324,6 @@ def aggregate_escalation(
     pct = round(_clamp(blended), 1)
     band, band_fa = band_from_pct(pct)
 
-    # Index confidence: sample size + mean evidentiary trust
     size_part = min(1.0, n / 12.0)
     index_confidence = int(round(100.0 * (0.45 * size_part + 0.55 * mean_trust)))
 
@@ -289,8 +336,10 @@ def aggregate_escalation(
             "mean_tension": round(mean_tension, 1),
             "median_tension": round(median_tension, 1),
             "hot_share": round(hot_share, 1),
+            "conflict_share": round(conflict_share, 1),
             "mean_severity": round(mean_severity, 1),
             "mean_trust": round(mean_trust, 3),
             "sample_size": n,
+            "conflict_n": len(conflict_idx),
         },
     }

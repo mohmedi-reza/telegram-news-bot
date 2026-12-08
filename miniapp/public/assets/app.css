@@ -269,6 +269,10 @@ body {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
+.window-switch button.partial {
+  opacity: 0.45;
+}
+
 .filters button img {
   width: 16px;
   height: 12px;
@@ -387,14 +391,6 @@ body {
   gap: 10px;
 }
 
-.actors-filter {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-.actors-filter::-webkit-scrollbar { display: none; }
-.actors-filter button { flex: 0 0 auto; }
-
 .strength {
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -445,8 +441,7 @@ body {
 .actor-legend {
   direction: rtl;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 10px;
   padding: 10px;
   border-radius: 14px;
   border: 0;
@@ -454,23 +449,84 @@ body {
   order: 2;
 }
 .actor-legend .title {
-  grid-column: 1 / -1;
   color: var(--muted);
   font-size: 0.72rem;
   font-weight: 700;
 }
+.actor-legend .region-block {
+  display: grid;
+  gap: 6px;
+}
+.actor-legend .region-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.actor-legend .region-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 600;
+  display: inline-grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.actor-legend .region-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 8px;
+}
 .actor-legend .row {
   display: grid;
-  grid-template-columns: 18px 1fr auto;
+  grid-template-columns: 14px 18px 1fr auto;
   gap: 6px;
   align-items: center;
   font-size: 0.74rem;
-  min-height: 30px;
-  padding: 5px 8px;
+  min-height: 36px;
+  padding: 6px 8px;
   border-radius: 10px;
   background: var(--panel);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
 }
-.actor-legend .row.dim { opacity: 0.38; }
+.actor-legend .row.off {
+  opacity: 0.55;
+}
+.actor-legend .row .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actor-legend .drag-handle {
+  color: var(--muted);
+  font-size: 0.62rem;
+  letter-spacing: -1px;
+  opacity: 0.7;
+  cursor: grab;
+  line-height: 1;
+}
+.actor-legend .row-chosen {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #007aff) 35%, transparent);
+}
+.actor-legend .row-ghost {
+  opacity: 0.35;
+}
+.actor-legend .row-drag {
+  opacity: 0.95;
+  cursor: grabbing;
+}
 .actor-legend img,
 .actor-legend .emoji {
   width: 16px;
@@ -484,10 +540,49 @@ body {
   font-size: 12px;
   height: 16px;
 }
-.actor-legend .heat {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-size: 0.68rem;
+
+.actor-legend .switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+.actor-legend .switch input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+  z-index: 2;
+}
+.actor-legend .switch span {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #d1d1d6;
+  transition: background 0.18s ease;
+}
+.actor-legend .switch span::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  transition: transform 0.18s ease;
+}
+.actor-legend .switch input:checked + span {
+  background: var(--accent, #007aff);
+}
+.actor-legend .switch input:checked + span::after {
+  transform: translateX(-16px);
+}
+.actor-legend .switch input:focus-visible + span {
+  outline: 2px solid color-mix(in srgb, var(--accent, #007aff) 45%, transparent);
+  outline-offset: 2px;
 }
 
 .edge-legend {
@@ -787,10 +882,6 @@ body {
     max-width: 100%;
   }
   .filters button { flex: 0 0 auto; }
-  .actors-filter {
-    flex: 1 1 0;
-    min-width: 0;
-  }
   .strength {
     display: inline-flex;
     width: auto;

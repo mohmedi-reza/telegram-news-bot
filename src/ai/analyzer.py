@@ -74,11 +74,13 @@ def _label_from_score(score: int, raw_label: str) -> str:
     return "false"
 
 
-def _reconcile_label(score: int, label: str) -> str:
+def _reconcile_label(score: int, label: str, *, n_bad: int = 0) -> str:
     """Keep label honest relative to calibrated reality score."""
     label = (label or "").lower().strip()
     if label == "opinion":
         return "opinion"
+    if n_bad >= 2 and label in {"verified", "likely_true"}:
+        label = "unverified"
     if score >= 88 and label in {"unverified", "likely_false", "false"}:
         return "likely_true"
     if score >= 85:
@@ -87,6 +89,8 @@ def _reconcile_label(score: int, label: str) -> str:
         return "false"
     if score <= 35 and label in {"verified", "likely_true"}:
         return "likely_false"
+    if score <= 55 and label == "verified":
+        return "likely_true" if score >= 45 else "unverified"
     if 40 <= score <= 69 and label in {"verified", "false"}:
         return "unverified"
     return label if label in {
@@ -137,17 +141,18 @@ def _calibrate_truth(
         # Supported points with multi-source evidence shouldn't sit in "mostly false"
         score = max(score, 62)
 
-    # Confidence tracks evidence quality and should not diverge wildly from score
+    # Confidence tracks evidence quality and stays near the reality score
     ev_ceiling = {0: 40, 1: 70, 2: 82}.get(n_ev, 92)
     confidence = min(confidence, ev_ceiling)
-    if abs(confidence - score) > 30:
-        confidence = int(round(0.45 * confidence + 0.55 * score))
+    if n_bad:
+        confidence = min(confidence, score + 12)
+    if abs(confidence - score) > 22:
+        confidence = int(round(0.4 * confidence + 0.6 * score))
 
     score = _clamp(score)
     confidence = _clamp(confidence)
-    label = _reconcile_label(score, label)
+    label = _reconcile_label(score, label, n_bad=n_bad)
     return score, confidence, label
-
 
 def _to_verdict(data: dict[str, Any]) -> Verdict:
     score = _clamp(data.get("score"), 0)

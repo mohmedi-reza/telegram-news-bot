@@ -100,16 +100,25 @@
       await Promise.all(tasks);
     }
 
+    edgePower(e) {
+      const s = Number(e?.strength);
+      const m = Number(e?.match);
+      const vals = [s, m].filter((v) => Number.isFinite(v));
+      return vals.length ? Math.max(...vals) : 0;
+    }
+
     applyFilters() {
       const { kind, actors, minStrength } = this.filters;
       const actorSet = actors instanceof Set ? actors : null;
       const kindActive = kind && kind !== "all";
+      const strengthActive = Number(minStrength) > 0;
 
       this.edges = this.allEdges.filter((e) => {
         if (kindActive && e.kind !== kind) return false;
-        if ((e.strength || e.match || 0) < minStrength) return false;
+        if (strengthActive && this.edgePower(e) < minStrength) return false;
+        // Toggle mode: both ends must be enabled, otherwise hide the link.
         if (actorSet && actorSet.size > 0) {
-          if (!actorSet.has(e.source) && !actorSet.has(e.target)) return false;
+          if (!actorSet.has(e.source) || !actorSet.has(e.target)) return false;
         }
         return true;
       });
@@ -120,19 +129,13 @@
         linked.add(e.target);
       }
 
-      // Kind/strength filters: only countries that appear on matching edges.
-      // Never keep orphan flags from other categories.
+      // Kind/strength → only nodes on surviving edges.
+      // Actor toggles alone → keep mentioned countries that are still enabled.
       this.nodes = this.allNodes.filter((n) => {
         if (actorSet && actorSet.size > 0 && !actorSet.has(n.id)) return false;
-        if (kindActive || minStrength > 0) return linked.has(n.id);
-        if (linked.has(n.id)) return true;
-        return (n.mentions || 0) > 0 && (!actorSet || actorSet.size === 0);
+        if (kindActive || strengthActive) return linked.has(n.id);
+        return linked.has(n.id) || (n.mentions || 0) > 0;
       });
-
-      // Empty board is OK when a stance filter has no matches — don't revive all flags.
-      if (!this.nodes.length && !kindActive && minStrength <= 0) {
-        this.nodes = this.allNodes.filter((n) => (n.mentions || 0) > 0);
-      }
 
       this.rebuildPulses();
     }

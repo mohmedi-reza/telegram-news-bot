@@ -330,26 +330,28 @@ def format_main_caption(result: AnalysisResult, *, limit: int = CAPTION_LIMIT) -
 
 
 def format_trustnews_reply(result: AnalysisResult) -> str:
-    """Trust News analysis — clean typography, no emoji, no ingest branding."""
+    """Trust News analysis — score visible; details in expandable accordion."""
     v = result.verdict
-    score = _score_line(v)
+    score = _truth_score(v)
+    label = LABEL_FA.get(v.label, v.label)
+    # Collapsed view: only brand + «تحلیل ۱۵/۱۰۰ · حکم»
     lines: list[str] = [
         f"<b>{_esc(BRAND)}</b>",
-        "<b>تحلیل</b>",
-        score,
-        "",
+        f"<b>تحلیل</b> {_fa_digits(score)}/۱۰۰ · {_esc(label)}",
     ]
 
     def clean(s: str) -> str:
         return _typography_plain(scrub_ingest_source(s, result))
 
+    details: list[str] = []
+
     def add_section(title: str, body_lines: list[str]) -> None:
         body_lines = [x for x in body_lines if x]
         if not body_lines:
             return
-        lines.append(f"<b>{_esc(title)}</b>")
-        lines.extend(body_lines)
-        lines.append("")
+        details.append(f"<b>{_esc(title)}</b>")
+        details.extend(body_lines)
+        details.append("")
 
     ruling = clean(v.verdict_fa or v.summary_fa or "")
     if ruling:
@@ -425,7 +427,13 @@ def format_trustnews_reply(result: AnalysisResult) -> str:
             ev_lines.append(f"{_fa_digits(i)}. {_a(e.url, title or _host(e.url))}")
         add_section("لینک منابع", ev_lines)
 
-    lines += [DIVIDER, f"<i>{_esc(BRAND)}</i>"]
+    if details:
+        details += [DIVIDER, f"<i>{_esc(BRAND)}</i>"]
+        # Telegram expandable blockquote = tap-to-expand accordion
+        body = re.sub(r"\n{3,}", "\n\n", "\n".join(details)).strip()
+        lines.append("")
+        lines.append(f"<blockquote expandable>{body}</blockquote>")
+
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return text if len(text) <= MESSAGE_LIMIT else text[: MESSAGE_LIMIT - 1] + "…"
 
@@ -950,11 +958,17 @@ class TelegramClient:
             logger.error("analysis still cites intake after purge — stripping again")
             analysis = _purge_intake_html(analysis, result)
             if _still_leaks(analysis):
+                score = _truth_score(result.verdict)
+                label = LABEL_FA.get(result.verdict.label, result.verdict.label)
+                ruling = _esc(
+                    _typography_plain(
+                        result.verdict.verdict_fa or result.verdict.summary_fa
+                    )
+                )
                 analysis = (
                     f"<b>{_esc(BRAND)}</b>\n"
-                    f"<b>تحلیل</b>\n"
-                    f"{_score_line(result.verdict)}\n\n"
-                    f"{_esc(_typography_plain(result.verdict.verdict_fa or result.verdict.summary_fa))}"
+                    f"<b>تحلیل</b> {_fa_digits(score)}/۱۰۰ · {_esc(label)}\n\n"
+                    f"<blockquote expandable>{ruling}</blockquote>"
                 )
 
         main_resp: dict

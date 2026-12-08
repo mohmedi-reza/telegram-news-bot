@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -137,11 +136,40 @@ def _load_rows(*, days: int = 30) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _pick_timeline(items: list[dict[str, Any]], *, limit: int = 25) -> list[dict[str, Any]]:
+    """Newest + high-tension mix so longer windows are not only 'today'."""
+    if len(items) <= limit:
+        return list(items)
+    picked: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    recent_n = max(8, (limit * 3) // 5)
+    for e in items:  # newest-first
+        aid = e.get("analysis_id")
+        if aid in seen:
+            continue
+        picked.append(e)
+        seen.add(aid)
+        if len(picked) >= recent_n:
+            break
+    for e in sorted(items, key=lambda x: -float(x.get("item_tension") or 0)):
+        aid = e.get("analysis_id")
+        if aid in seen:
+            continue
+        picked.append(e)
+        seen.add(aid)
+        if len(picked) >= limit:
+            break
+    picked.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+    return picked
+
+
 def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     ensure_actor_schema()
     ensure_relation_schema()
     actors_catalog = load_actors_map()
-    rows = _load_rows(days=max(days, 7))
+    days = max(1, int(days))
+    # Load a small buffer beyond the window for TZ/boundary safety, then filter exactly.
+    rows = _load_rows(days=days + 1)
     now = _utcnow()
     window_start = now - timedelta(days=days)
 
@@ -151,6 +179,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     pair_weight: dict[tuple[str, str], float] = defaultdict(float)
     window_relation_rows: list[dict[str, Any]] = []
     window_tension_rows: list[dict[str, Any]] = []
+    window_timestamps: list[datetime] = []
     for row in rows:
         ts = _parse_ts(row.get("created_at"))
         text = _blob(row)
@@ -174,9 +203,13 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         except Exception:
             pass
 
-        in_window = (ts is None) or (ts >= window_start)
+        # Exact window: missing timestamps are excluded (do not inflate every range)
+        in_window = ts is not None and ts >= window_start
+        age_days = ((now - ts).total_seconds() / 86400.0) if ts is not None else None
         if in_window:
-            window_tension_rows.append(scored)
+            assert age_days is not None and ts is not None
+            window_timestamps.append(ts)
+            window_tension_rows.append({**scored, "age_days": age_days})
             for a in actors:
                 actor_heat[a] += tension
                 actor_count[a] += 1
@@ -199,6 +232,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "actors": actors,
                 "escalation_terms": scored["escalation_terms"],
                 "item_tension": scored["item_tension"],
+                "age_days": round(age_days, 3) if age_days is not None else None,
                 "tension_breakdown": {
                     "severity": scored["severity"],
                     "material": scored["material"],
@@ -215,12 +249,37 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     # Persist who appeared in this window (no double-count on every API hit)
     observe_actors(dict(actor_count))
     pair_stances = aggregate_pair_stances(window_relation_rows)
-    escalation = aggregate_escalation(window_tension_rows)
+    escalation = aggregate_escalation(window_tension_rows, window_days=float(days))
     escalation_pct = float(escalation["escalation_pct"])
     band = str(escalation["band"])
     band_fa = str(escalation["band_fa"])
     index_confidence = int(escalation["index_confidence"])
     tension_components = escalation["components"]
+
+    sample_size = len(window_tension_rows)
+    if window_timestamps:
+        oldest = min(window_timestamps)
+        newest = max(window_timestamps)
+        data_span_days = max(
+            0.0, (newest - oldest).total_seconds() / 86400.0
+        )
+        # True coverage from "now" back to oldest item in the selected window
+        coverage_days = max(
+            0.0, (now - oldest).total_seconds() / 86400.0
+        )
+    else:
+        oldest = newest = None
+        data_span_days = 0.0
+        coverage_days = 0.0
+    window_coverage = {
+        "requested_days": days,
+        "coverage_days": round(coverage_days, 2),
+        "data_span_days": round(data_span_days, 2),
+        "sample_size": sample_size,
+        "partial": coverage_days + 0.5 < float(days),
+        "oldest_at": oldest.isoformat() if oldest else None,
+        "newest_at": newest.isoformat() if newest else None,
+    }
     # Only actors that appeared in this window (auto from news)
     actors_out = []
     for aid, count in actor_count.items():
@@ -272,18 +331,19 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         for r in relations:
             r["weight"] = round(100.0 * r["raw"] / mx, 1)
 
-    timeline = [e for e in enriched if e["in_window"]][:25]
+    window_items = [e for e in enriched if e["in_window"]]
+    timeline = _pick_timeline(window_items, limit=25)
     drivers = sorted(
-        [e for e in timeline if e["actors"]],
-        key=lambda x: -x["item_tension"],
+        [e for e in window_items if e["actors"]],
+        key=lambda x: -float(x.get("item_tension") or 0),
     )[:5]
 
     label_counts: dict[str, int] = defaultdict(int)
-    for e in timeline:
+    for e in window_items:
         label_counts[str(e.get("label") or "unknown")] += 1
 
     hormuz_actor = next((a for a in actors_out if a["id"] == "hormuz"), None)
-    hormuz_items = [e for e in timeline if "hormuz" in (e.get("actors") or [])]
+    hormuz_items = [e for e in window_items if "hormuz" in (e.get("actors") or [])]
     hormuz = {
         "mentions": (hormuz_actor or {}).get("mentions", 0),
         "heat": (hormuz_actor or {}).get("heat", 0),
@@ -389,31 +449,38 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     except Exception:
         briefing_preview = None
 
+    disclaimer = (
+        "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
+        "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
+    )
+    if window_coverage["partial"]:
+        disclaimer += (
+            f" پوشش واقعی داده حدود {window_coverage['coverage_days']:.0f} روز است "
+            f"(کمتر از بازهٔ انتخابی {days} روز)."
+        )
+
     return {
         "generated_at": now.isoformat(),
         "as_of": now.isoformat(),
         "window_days": days,
-        "sample_size": len(timeline),
+        "sample_size": sample_size,
         "total_analyses_loaded": len(rows),
         "escalation_pct": round(escalation_pct, 1),
         "band": band,
         "band_fa": band_fa,
         "index_confidence": index_confidence,
         "tension_components": tension_components,
-        "disclaimer": (
-            "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
-            "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
-        ),
-        "disclaimer_fa": (
-            "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
-            "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
-        ),
+        "window_coverage": window_coverage,
+        "disclaimer": disclaimer,
+        "disclaimer_fa": disclaimer,
         "meta": {
-            "analyzed": len(timeline),
+            "analyzed": sample_size,
             "window_days": days,
             "as_of": now.isoformat(),
             "total_loaded": len(rows),
             "index_confidence": index_confidence,
+            "coverage_days": window_coverage["coverage_days"],
+            "partial_window": window_coverage["partial"],
         },
         "label_counts": dict(label_counts),
         "actors": [
