@@ -11,6 +11,7 @@ from src.situation.relations import (
     stance_color,
     stance_to_kind,
 )
+from src.situation.tension import level_from_tension
 
 
 def _polarity(text: str) -> float:
@@ -183,6 +184,10 @@ def build_neural_graph(
         edge["tension"] = agg["tension"]
         edge["polarity"] = agg["polarity"]
         edge["events"] = max(edge.get("events") or 0, agg.get("events") or 0)
+        ids = list(agg.get("analysis_ids") or [])
+        if ids:
+            prev = list(edge.get("analysis_ids") or [])
+            edge["analysis_ids"] = list(dict.fromkeys([*prev, *ids]))
 
     # 1) Direct co-occurrence edges
     for pair, w in raw_w.items():
@@ -191,6 +196,7 @@ def build_neural_graph(
         match = min(100.0, (w * 0.55) + (jac * 40.0) + (min(w, 30) * 0.2))
         pol_w = polarity_acc[pair] / (w or 1.0)
         conf_w = conf_acc[pair] / (w or 1.0)
+        aids = list(dict.fromkeys(event_ids.get(pair) or []))
         edge = {
             "source": a,
             "target": b,
@@ -202,7 +208,8 @@ def build_neural_graph(
             "confidence": round(conf_w, 3),
             "jaccard": round(jac, 3),
             "kind": _edge_kind(pol_w),
-            "events": len(set(event_ids[pair])),
+            "events": len(aids) or len(set(event_ids[pair])),
+            "analysis_ids": aids,
             "mode": "direct",
         }
         _apply_stance(edge, pair)
@@ -266,6 +273,7 @@ def build_neural_graph(
             else:
                 continue
 
+            shared_ids = sorted(shared_sets.get(a, set()) & shared_sets.get(b, set()))
             edge = {
                 "source": a,
                 "target": b,
@@ -286,7 +294,8 @@ def build_neural_graph(
                 ),
                 "jaccard": round(jac, 3),
                 "kind": _edge_kind(pol_w),
-                "events": len(shared_sets.get(a, set()) & shared_sets.get(b, set())),
+                "events": len(shared_ids),
+                "analysis_ids": shared_ids,
                 "mode": mode,
             }
             _apply_stance(edge, pair)
@@ -314,6 +323,45 @@ def build_neural_graph(
             scale = 1.0 if e["mode"] == "direct" else 0.82 if e["mode"] == "bridge" else 0.7
             e["strength"] = round(100.0 * e["match"] / mx * scale, 1)
     edges.sort(key=lambda e: (-(1 if e["mode"] == "direct" else 0), -e["match"]))
+
+    # Authoritative pair → news for timeline drill-down
+    items_by_id: dict[int, dict[str, Any]] = {}
+    for item in enriched:
+        if not item.get("in_window"):
+            continue
+        aid = int(item.get("analysis_id") or 0)
+        if aid:
+            items_by_id[aid] = item
+
+    for e in edges:
+        pair = _pair_key(e["source"], e["target"])
+        aids = list(dict.fromkeys([*(e.get("analysis_ids") or []), *(event_ids.get(pair) or [])]))
+        agg = stances.get(pair) or {}
+        for aid in agg.get("analysis_ids") or []:
+            if aid not in aids:
+                aids.append(int(aid))
+        news: list[dict[str, Any]] = []
+        for aid in aids:
+            it = items_by_id.get(int(aid))
+            if not it:
+                continue
+            news.append(
+                {
+                    "analysis_id": int(aid),
+                    "title": (it.get("summary_fa") or it.get("title") or "")[:160]
+                    or "بدون عنوان",
+                    "ts": it.get("created_at"),
+                    "telegram_url": it.get("post_url"),
+                    "band": level_from_tension(float(it.get("item_tension") or 0)),
+                    "item_tension": round(float(it.get("item_tension") or 0), 1),
+                    "actors": list(it.get("actors") or []),
+                    "label": it.get("label"),
+                }
+            )
+        news.sort(key=lambda n: str(n.get("ts") or ""))
+        e["analysis_ids"] = aids
+        e["news"] = news
+        e["events"] = max(int(e.get("events") or 0), len(aids), len(news))
 
     degree: dict[str, float] = defaultdict(float)
     for e in edges:

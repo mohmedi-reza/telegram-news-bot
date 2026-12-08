@@ -4,6 +4,7 @@ import html
 import json
 import logging
 import re
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -704,7 +705,9 @@ class TelegramClient:
             ),
             "comments_ui_hint": (
                 "در تلگرام: کانال → Manage → Discussion → "
-                "Create/Link a group تا دکمه Comments زیر پست‌ها فعال شود"
+                "Create/Link a group تا دکمه Comments زیر پست‌ها فعال شود. "
+                "بات را ادمین همان گروه با اجازه Delete messages کن "
+                "(کامنت فقط روی پیام تحلیل می‌ماند)."
             ),
             "free_features": {
                 "public_username": bool(chat.get("username")),
@@ -892,6 +895,120 @@ class TelegramClient:
         except Exception:
             return None
 
+    def delete_message(self, chat_id: str | int, message_id: int) -> bool:
+        try:
+            self._request(
+                "deleteMessage",
+                data={"chat_id": chat_id, "message_id": message_id},
+            )
+            return True
+        except Exception:
+            logger.exception("deleteMessage failed (%s/%s)", chat_id, message_id)
+            return False
+
+    @staticmethod
+    def _auto_forward_source_message_id(msg: dict) -> int | None:
+        """Channel message_id that an automatic discussion-group forward came from."""
+        if not msg.get("is_automatic_forward"):
+            return None
+        origin = msg.get("forward_origin") or {}
+        if origin.get("type") == "channel" and origin.get("message_id") is not None:
+            try:
+                return int(origin["message_id"])
+            except (TypeError, ValueError):
+                pass
+        raw = msg.get("forward_from_message_id")
+        if raw is not None:
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def silence_channel_post_comments(
+        self,
+        channel_message_ids: set[int],
+        *,
+        timeout_seconds: float = 10.0,
+    ) -> int:
+        """
+        Disable Comments on specific channel posts by deleting their
+        auto-forwards in the linked discussion group. Analysis posts
+        (not in channel_message_ids) keep their comment threads.
+        Bot must be discussion-group admin with can_delete_messages.
+        """
+        pending = {int(x) for x in channel_message_ids if x}
+        if not pending:
+            return 0
+        try:
+            linked = self.get_chat(self.settings.dest_channel).get("linked_chat_id")
+        except Exception:
+            logger.exception("silence comments: getChat failed")
+            return 0
+        if not linked:
+            logger.info("silence comments: no linked discussion group")
+            return 0
+
+        linked_id = int(linked)
+        deleted = 0
+        offset: int | None = None
+        deadline = time.time() + timeout_seconds
+
+        while pending and time.time() < deadline:
+            body: dict = {
+                "timeout": 1,
+                "limit": 100,
+                "allowed_updates": ["message"],
+            }
+            if offset is not None:
+                body["offset"] = offset
+            try:
+                updates = self._request("getUpdates", data=body).get("result") or []
+            except Exception as exc:
+                # Concurrent long-poll (bot.py) or missing rights — non-fatal
+                logger.warning("silence comments: getUpdates failed: %s", exc)
+                break
+
+            if not updates:
+                time.sleep(0.4)
+                continue
+
+            for upd in updates:
+                try:
+                    offset = int(upd["update_id"]) + 1
+                except Exception:
+                    continue
+                msg = upd.get("message") or {}
+                chat = msg.get("chat") or {}
+                try:
+                    chat_id = int(chat.get("id"))
+                except (TypeError, ValueError):
+                    continue
+                if chat_id != linked_id:
+                    continue
+                src_mid = self._auto_forward_source_message_id(msg)
+                if src_mid is None or src_mid not in pending:
+                    continue
+                disc_mid = msg.get("message_id")
+                if disc_mid is None:
+                    continue
+                if self.delete_message(linked_id, int(disc_mid)):
+                    deleted += 1
+                    pending.discard(src_mid)
+                    logger.info(
+                        "Silenced comments for channel msg %s (deleted discussion %s)",
+                        src_mid,
+                        disc_mid,
+                    )
+
+        if pending:
+            logger.warning(
+                "Could not silence comments for channel msgs %s "
+                "(بات را ادمین گروه بحث با Delete messages کن)",
+                sorted(pending),
+            )
+        return deleted
+
     def _send_full_news_text(
         self,
         chat_id: str,
@@ -899,6 +1016,7 @@ class TelegramClient:
         *,
         reply_markup: dict | None = None,
         reply_to_message_id: int | None = None,
+        collect_ids: list[int] | None = None,
     ) -> dict | None:
         """Send complete news body (chunked). Never silently drop content."""
         chunks = _chunk_html(html_text, limit=MESSAGE_LIMIT)
@@ -913,6 +1031,9 @@ class TelegramClient:
                 reply_markup=reply_markup if i == 0 else None,
                 reply_to_message_id=reply_to_message_id if i == 0 else None,
             )
+            mid = self._message_id(last)
+            if mid is not None and collect_ids is not None:
+                collect_ids.append(mid)
         return last
 
     def deliver_to_chat(

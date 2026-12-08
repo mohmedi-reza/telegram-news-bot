@@ -55,6 +55,7 @@ def _parse_ts(raw: str | None) -> datetime | None:
 
 
 def _blob(row: dict[str, Any]) -> str:
+    """Full text for actor matching (post + analysis)."""
     parts = [
         row.get("text") or "",
         row.get("summary_fa") or "",
@@ -77,6 +78,29 @@ def _blob(row: dict[str, Any]) -> str:
     return "\n".join(str(p) for p in parts if p).lower()
 
 
+def _claim_blob(row: dict[str, Any]) -> str:
+    """
+    Claim-focused text for tension scoring.
+
+    Prefer summary / rewritten claim over the full analysis blob so phrases like
+    «نباید حمله کند» inside long commentary don't inflate kinetic severity, and
+    so evidence lists that repeat attack words don't double-count.
+    """
+    parts = [
+        row.get("summary_fa") or "",
+        row.get("rewritten_fa") or "",
+        row.get("verdict_fa") or "",
+        row.get("core_claim_en") or "",
+        row.get("text") or "",
+    ]
+    # Keep short context only — long analysis often restates "حمله" hypothetically
+    ctx = str(row.get("context_fa") or "").strip()
+    if ctx and len(ctx) <= 420:
+        parts.append(ctx)
+    blob = "\n".join(str(p) for p in parts if p).strip()
+    return blob.lower() if blob else _blob(row)
+
+
 def _match_actors(text: str, actors: dict[str, dict[str, Any]] | None = None) -> list[str]:
     return match_actors(text, actors)
 
@@ -88,7 +112,7 @@ def _label_conf(label: str) -> float:
 def _item_tension(row: dict[str, Any], actors: list[str], text: str | None = None) -> dict[str, Any]:
     """Per-news tension breakdown (0-100). Truth score is not used as severity."""
     return score_item_tension(
-        text=text if text is not None else _blob(row),
+        text=text if text is not None else _claim_blob(row),
         actors=actors,
         label=str(row.get("label") or ""),
         confidence=row.get("confidence"),
@@ -182,14 +206,15 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     window_timestamps: list[datetime] = []
     for row in rows:
         ts = _parse_ts(row.get("created_at"))
-        text = _blob(row)
-        actors = _match_actors(text, actors_catalog)
-        scored = _item_tension(row, actors, text)
+        full_text = _blob(row)
+        claim_text = _claim_blob(row)
+        actors = _match_actors(full_text, actors_catalog)
+        scored = _item_tension(row, actors, claim_text)
         tension = float(scored["item_tension"])
         conf = float(scored["trust"])
         pair_scores = score_news_relations(
             actors=actors,
-            text=text,
+            text=claim_text,
             item_tension=tension,
             label_conf=conf,
         )
@@ -216,7 +241,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             for rel in pair_scores:
                 pair = (rel["actor_a"], rel["actor_b"])
                 pair_weight[pair] += abs(float(rel["score"])) + float(rel["tension"]) * 0.35
-                window_relation_rows.append(rel)
+                window_relation_rows.append(
+                    {**rel, "analysis_id": row.get("analysis_id")}
+                )
 
         enriched.append(
             {
@@ -239,7 +266,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                     "verbal": scored["verbal"],
                     "theater": scored["theater"],
                     "trust": scored["trust"],
+                    "polarity": scored.get("polarity"),
                     "theater_tags": scored["theater_tags"],
+                    "deescalation_hits": scored.get("deescalation_hits") or [],
                 },
                 "relations": pair_scores,
                 "in_window": in_window,
@@ -255,6 +284,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     band_fa = str(escalation["band_fa"])
     index_confidence = int(escalation["index_confidence"])
     tension_components = escalation["components"]
+    methodology = escalation.get("methodology") or {}
 
     sample_size = len(window_tension_rows)
     if window_timestamps:
@@ -388,6 +418,40 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             }
         )
 
+    # Full in-window feed for pair → news drill-down from the graph
+    feed_out: list[dict[str, Any]] = []
+    for e in enriched:
+        if not e.get("in_window"):
+            continue
+        t = float(e.get("item_tension") or 0)
+        rels = []
+        for r in e.get("relations") or []:
+            rels.append(
+                {
+                    "actor_a": r.get("actor_a"),
+                    "actor_b": r.get("actor_b"),
+                    "stance": r.get("stance"),
+                    "color": r.get("color"),
+                    "score": r.get("score"),
+                    "kind": stance_to_kind(str(r.get("stance") or "neutral")),
+                }
+            )
+        feed_out.append(
+            {
+                "analysis_id": e.get("analysis_id"),
+                "title": (e.get("summary_fa") or "")[:160] or "بدون عنوان",
+                "ts": e.get("created_at"),
+                "telegram_url": e.get("post_url"),
+                "band": level_from_tension(t),
+                "item_tension": round(t, 1),
+                "actors": list(e.get("actors") or []),
+                "relations": rels,
+                "label": e.get("label"),
+                "confidence": e.get("confidence"),
+            }
+        )
+    feed_out.sort(key=lambda x: str(x.get("ts") or ""))
+
     from src.situation.graph import build_neural_graph
 
     graph = build_neural_graph(
@@ -450,8 +514,8 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         briefing_preview = None
 
     disclaimer = (
-        "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
-        "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
+        "شاخص تنش Trust از شدت درگیری (Goldstein/CAMEO) × اعتماد (GDELT) "
+        "و شیوع کنترل‌شده (ACLED √) ساخته می‌شود؛ پیش‌بینی قطعی جنگ نیست."
     )
     if window_coverage["partial"]:
         disclaimer += (
@@ -470,6 +534,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "band_fa": band_fa,
         "index_confidence": index_confidence,
         "tension_components": tension_components,
+        "methodology": methodology,
         "window_coverage": window_coverage,
         "disclaimer": disclaimer,
         "disclaimer_fa": disclaimer,
@@ -494,4 +559,5 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "hormuz": hormuz,
         "drivers": drivers_out,
         "timeline": timeline_out,
+        "feed": feed_out,
     }

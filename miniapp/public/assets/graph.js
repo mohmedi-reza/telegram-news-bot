@@ -60,7 +60,10 @@
       this.synapses = [];
       this.filters = { kind: "all", actors: null, minStrength: 0 };
       this._focusId = null;
+      this._focusEdgeId = null;
       this._laidOut = false;
+      this.onEdgeSelect = null;
+      this.onBackgroundTap = null;
       this.cy = cytoscape({
         container: this.container,
         elements: [],
@@ -158,6 +161,15 @@
           },
         },
         {
+          selector: "edge.edge-sel",
+          style: {
+            opacity: 1,
+            width: "mapData(width, 1, 8, 3.2, 11)",
+            "line-style": "solid",
+            "z-index": 25,
+          },
+        },
+        {
           selector: "core",
           style: {
             "active-bg-size": 0,
@@ -169,6 +181,7 @@
     _bindInteractions() {
       const cy = this.cy;
       cy.on("tap", "node", (evt) => {
+        this.clearEdgeFocus({ silent: true });
         const id = evt.target.id();
         if (this._focusId === id) {
           this.clearFocus();
@@ -176,8 +189,20 @@
           this.focusNode(id);
         }
       });
+      cy.on("tap", "edge", (evt) => {
+        evt.stopPropagation();
+        const edgeEl = evt.target;
+        const payload = edgeEl.data("payload") || null;
+        if (!payload) return;
+        this.clearFocus({ silent: true });
+        this.focusEdge(edgeEl.id(), payload);
+      });
       cy.on("tap", (evt) => {
-        if (evt.target === cy) this.clearFocus();
+        if (evt.target === cy) {
+          this.clearFocus();
+          this.clearEdgeFocus();
+          if (typeof this.onBackgroundTap === "function") this.onBackgroundTap();
+        }
       });
       cy.on("mouseover", "node", (evt) => {
         const container = this.container;
@@ -186,6 +211,41 @@
       cy.on("mouseout", "node", () => {
         if (this.container) this.container.title = "";
       });
+      cy.on("mouseover", "edge", (evt) => {
+        const payload = evt.target.data("payload");
+        if (!payload || !this.container) return;
+        const a = payload.source_fa || payload.source || "";
+        const b = payload.target_fa || payload.target || "";
+        this.container.title = a && b ? `${a} ↔ ${b}` : "";
+      });
+      cy.on("mouseout", "edge", () => {
+        if (this.container) this.container.title = "";
+      });
+    }
+
+    focusEdge(edgeId, payload) {
+      this._focusEdgeId = edgeId;
+      const cy = this.cy;
+      const edge = cy.getElementById(edgeId);
+      if (!edge || edge.empty()) return;
+      const neighborhood = edge.connectedNodes().union(edge);
+      cy.batch(() => {
+        cy.elements().addClass("dim").removeClass("hl").removeClass("edge-sel");
+        neighborhood.removeClass("dim").addClass("hl");
+        edge.addClass("edge-sel");
+      });
+      if (typeof this.onEdgeSelect === "function") {
+        this.onEdgeSelect(payload);
+      }
+    }
+
+    clearEdgeFocus(opts = {}) {
+      const had = Boolean(this._focusEdgeId);
+      this._focusEdgeId = null;
+      this.cy.edges().removeClass("edge-sel");
+      if (!opts.silent && had && typeof this.onEdgeSelect === "function") {
+        this.onEdgeSelect(null);
+      }
     }
 
     focusNode(id) {
@@ -195,7 +255,7 @@
       if (!node || node.empty()) return;
       const neighborhood = node.closedNeighborhood();
       cy.batch(() => {
-        cy.elements().addClass("dim").removeClass("hl");
+        cy.elements().addClass("dim").removeClass("hl").removeClass("edge-sel");
         neighborhood.removeClass("dim").addClass("hl");
       });
       cy.animate(
@@ -206,10 +266,14 @@
       );
     }
 
-    clearFocus() {
+    clearFocus(opts = {}) {
       this._focusId = null;
-      this.cy.elements().removeClass("dim").removeClass("hl");
-      this.cy.animate({ fit: { eles: this.cy.elements(), padding: 36 } }, { duration: 240 });
+      if (!opts.silent) {
+        this.cy.elements().removeClass("dim").removeClass("hl");
+        if (!this._focusEdgeId) {
+          this.cy.animate({ fit: { eles: this.cy.elements(), padding: 36 } }, { duration: 240 });
+        }
+      }
     }
 
     setFilters(partial) {
@@ -311,6 +375,7 @@
             width,
             kind,
             strength: power,
+            payload: e,
           },
         });
       });

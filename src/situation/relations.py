@@ -259,8 +259,8 @@ def aggregate_pair_stances(
     relation_rows: list[dict[str, Any]],
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Roll up per-news pair scores into board edge stance."""
-    acc: dict[tuple[str, str], dict[str, float]] = defaultdict(
-        lambda: {"score": 0.0, "tension": 0.0, "w": 0.0, "events": 0.0}
+    acc: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+        lambda: {"score": 0.0, "tension": 0.0, "w": 0.0, "events": 0.0, "ids": []}
     )
     for r in relation_rows:
         key = _pair_key(r["actor_a"], r["actor_b"])
@@ -269,6 +269,9 @@ def aggregate_pair_stances(
         acc[key]["tension"] += float(r.get("tension") or 0) * w
         acc[key]["w"] += w
         acc[key]["events"] += 1
+        aid = r.get("analysis_id")
+        if aid is not None:
+            acc[key]["ids"].append(int(aid))
 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for key, v in acc.items():
@@ -276,6 +279,13 @@ def aggregate_pair_stances(
         score = v["score"] / w
         tension = v["tension"] / w
         stance = _stance_from_score(score, tension)
+        ids: list[int] = []
+        seen_ids: set[int] = set()
+        for aid in v["ids"]:
+            if aid in seen_ids:
+                continue
+            seen_ids.add(aid)
+            ids.append(aid)
         out[key] = {
             "actor_a": key[0],
             "actor_b": key[1],
@@ -284,6 +294,7 @@ def aggregate_pair_stances(
             "tension": round(tension, 1),
             "polarity": round(max(-1.0, min(1.0, score / 100.0)), 3),
             "events": int(v["events"]),
+            "analysis_ids": ids,
             "color": stance_color(stance),
         }
     return out
