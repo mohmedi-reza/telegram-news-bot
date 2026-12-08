@@ -104,7 +104,11 @@ def get_country_history(
             return wd.rulers_for_country(iso_u, offices=offices, limit=rulers_limit)
 
         def _fetch_historical_rulers() -> list[dict[str, Any]]:
-            return monarchs_mod.historical_rulers_for_country(iso_u)
+            return monarchs_mod.historical_rulers_for_country(
+                iso_u,
+                name_en=meta.get("name_en"),
+                name_fa=meta.get("name_fa"),
+            )
 
         office_rulers: list[dict[str, Any]] = []
         hist_rulers: list[dict[str, Any]] = []

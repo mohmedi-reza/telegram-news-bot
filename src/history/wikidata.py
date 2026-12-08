@@ -414,7 +414,7 @@ EXTRA_OFFICES: dict[str, list[str]] = {
     "RU": [
         "Q218144",  # President of Russia
         "Q4482010",  # Premier of the Soviet Union
-        "Q211782",  # Emperor of Russia / Tsar role variants filled via country offices
+        "Q211782",  # Emperor of Russia
     ],
     "GB": [
         "Q14211",  # Prime Minister of the UK
@@ -422,13 +422,68 @@ EXTRA_OFFICES: dict[str, list[str]] = {
     ],
     "FR": [
         "Q191954",  # President of France
-        "Q15112700",  # King of France (historic office item if present)
+        "Q15112700",  # King of France
     ],
     "EG": [
         "Q1589504",  # President of Egypt
         "Q15112838",  # King of Egypt
+        "Q116",  # Pharaoh (generic — holders still sparse; Wikipedia fills)
     ],
     "SA": [
         "Q39047",  # King of Saudi Arabia
+    ],
+    "CN": [
+        "Q6551411",  # President of the PRC
+        "Q1147065",  # Emperor of China (historic)
+    ],
+    "JP": [
+        "Q208980",  # Emperor of Japan
+        "Q274598",  # Prime Minister of Japan
+    ],
+    "DE": [
+        "Q25223",  # President of Germany
+        "Q567",  # Chancellor of Germany
+        "Q268971",  # German Emperor (historic)
+    ],
+    "IN": [
+        "Q313383",  # President of India
+        "Q1050793",  # Prime Minister of India
+    ],
+    "IQ": [
+        "Q878246",  # President of Iraq
+        "Q3109109",  # King of Iraq
+    ],
+    "AF": [
+        "Q166027",  # President of Afghanistan
+        "Q1078477",  # King of Afghanistan
+    ],
+    "SY": [
+        "Q878249",  # President of Syria
+    ],
+    "YE": [
+        "Q878255",  # President of Yemen
+    ],
+    "AE": [
+        "Q878223",  # President of the UAE
+    ],
+    "QA": [
+        "Q878245",  # Emir of Qatar
+    ],
+    "LB": [
+        "Q878240",  # President of Lebanon
+    ],
+    "PK": [
+        "Q839698",  # President of Pakistan
+        "Q833955",  # Prime Minister of Pakistan
+    ],
+    "PS": [
+        "Q878244",  # President of the State of Palestine
+    ],
+    "IL": [
+        "Q3270313",  # President of Israel
+        "Q3465315",  # Prime Minister of Israel
+    ],
+    "UA": [
+        "Q4376682",  # President of Ukraine
     ],
 }
