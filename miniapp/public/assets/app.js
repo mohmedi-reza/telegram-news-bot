@@ -134,6 +134,12 @@
       requestAnimationFrame(() => {
         try {
           graph.resize();
+          // Second pass after CSS layout settles (was 0×0 while hidden).
+          setTimeout(() => {
+            try {
+              graph.resize();
+            } catch (_) {}
+          }, 60);
         } catch (_) {}
       });
     }

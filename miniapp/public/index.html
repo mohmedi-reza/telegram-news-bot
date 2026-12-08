@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=window1" />
+  <link rel="stylesheet" href="./assets/app.css?v=cyto2" />
 </head>
 <body>
   <div class="app">
@@ -114,13 +114,14 @@
           <div class="graph-board">
             <aside class="actor-legend" id="actorLegend"></aside>
             <div class="graph-wrap">
-              <canvas id="neural" aria-label="گراف روابط بازیگران"></canvas>
+              <div id="neural" class="cy-root" role="img" aria-label="گراف روابط بازیگران"></div>
               <div class="edge-legend">
-                <span class="lg conflict">قرمز · درگیری</span>
-                <span class="lg coop">سبز · همکاری</span>
-                <span class="lg entangled">زرد · دوپهلو</span>
-                <span class="lg neutral">خاکستری · بی‌طرف</span>
+                <span class="lg conflict"><i class="dot" aria-hidden="true"></i>درگیری</span>
+                <span class="lg coop"><i class="dot" aria-hidden="true"></i>همکاری</span>
+                <span class="lg entangled"><i class="dot" aria-hidden="true"></i>دوپهلو</span>
+                <span class="lg neutral"><i class="dot" aria-hidden="true"></i>بی‌طرف</span>
               </div>
+              <p class="graph-tip">برای فوکوس روی یک کشور ضربه بزن · برای ریست روی فضای خالی</p>
             </div>
           </div>
         </div>
@@ -190,8 +191,9 @@
     </div>
   </nav>
 
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
-  <script src="./assets/graph.js?v=window1"></script>
-  <script src="./assets/app.js?v=window1"></script>
+  <script src="./assets/graph.js?v=cyto2"></script>
+  <script src="./assets/app.js?v=cyto2"></script>
 </body>
 </html>

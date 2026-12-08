@@ -431,11 +431,26 @@ body {
   height: min(52vh, 380px);
   min-height: 280px;
 }
-#neural {
+#neural,
+.cy-root {
   width: 100%;
   height: 100%;
   display: block;
-  touch-action: pan-y;
+  touch-action: none;
+  position: relative;
+  z-index: 1;
+}
+.graph-tip {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 8px;
+  margin: 0;
+  z-index: 2;
+  text-align: center;
+  font-size: 0.62rem;
+  color: rgba(60, 60, 67, 0.55);
+  pointer-events: none;
 }
 
 .actor-legend {
@@ -598,7 +613,7 @@ body {
 .lg {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   font-size: 0.64rem;
   padding: 4px 9px;
   border-radius: 999px;
@@ -608,12 +623,21 @@ body {
   border: 0;
   line-height: 1.2;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-  color: var(--muted);
+  color: var(--text);
+  font-weight: 600;
 }
-.lg.conflict { color: var(--conflict); }
-.lg.entangled { color: var(--entangled); }
-.lg.coop { color: var(--coop); }
-.lg.neutral { color: var(--neutral); }
+.lg .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-block;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+.lg.conflict .dot { background: var(--conflict, #ff3b30); }
+.lg.entangled .dot { background: var(--entangled, #ffcc00); }
+.lg.coop .dot { background: var(--coop, #34c759); }
+.lg.neutral .dot { background: var(--neutral, #8e8e93); }
 
 .side-stack {
   display: grid;
