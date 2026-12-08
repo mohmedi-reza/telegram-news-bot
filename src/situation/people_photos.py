@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -22,6 +23,12 @@ import httpx
 from src.situation.people import set_person_avatar
 
 logger = logging.getLogger(__name__)
+
+# Local disk cache for miniapp (served as static files — no Wikimedia on open)
+_AVATAR_DIR = (
+    Path(__file__).resolve().parent.parent.parent / "miniapp" / "public" / "assets" / "avatars"
+)
+_LOCAL_AVATAR_URL_PREFIX = "./assets/avatars/"
 
 _UA = (
     "TrustNewsBot/1.0 (https://github.com/mohmedi-reza/telegram-news-bot; "
@@ -597,16 +604,115 @@ def ensure_roles_for(
     return {"tried": min(limit, len(pending)), "ok": ok, "fail": fail}
 
 
+def avatar_dir() -> Path:
+    _AVATAR_DIR.mkdir(parents=True, exist_ok=True)
+    return _AVATAR_DIR
+
+
+def local_avatar_file(person_id: str) -> Path | None:
+    """Return existing mirrored file for person, if any."""
+    pid = re.sub(r"[^a-zA-Z0-9_-]+", "_", (person_id or "").strip())
+    if not pid:
+        return None
+    for ext in (".jpg", ".jpeg", ".png", ".webp"):
+        path = avatar_dir() / f"{pid}{ext}"
+        if path.is_file() and path.stat().st_size > 200:
+            return path
+    return None
+
+
+def public_avatar_url(person_id: str, remote_url: str = "") -> str:
+    """Prefer local static avatar; fall back to remote Wikimedia URL."""
+    local = local_avatar_file(person_id)
+    if local:
+        return f"{_LOCAL_AVATAR_URL_PREFIX}{local.name}"
+    return (remote_url or "").strip()
+
+
+def mirror_avatar_to_disk(person_id: str, url: str) -> str | None:
+    """
+    Download remote portrait once into miniapp/public/assets/avatars/.
+    Returns relative public URL, or None on failure.
+    """
+    pid = re.sub(r"[^a-zA-Z0-9_-]+", "_", (person_id or "").strip())
+    url = (url or "").strip()
+    if not pid or not url.startswith("http"):
+        return None
+    existing = local_avatar_file(pid)
+    if existing:
+        return f"{_LOCAL_AVATAR_URL_PREFIX}{existing.name}"
+
+    # Guess extension
+    lower = url.lower().split("?", 1)[0]
+    ext = ".jpg"
+    for cand in (".png", ".webp", ".jpeg", ".jpg"):
+        if cand in lower:
+            ext = ".jpg" if cand == ".jpeg" else cand
+            break
+    dest = avatar_dir() / f"{pid}{ext}"
+    try:
+        with _client() as client:
+            r = client.get(url)
+            if r.status_code >= 400 or not r.content or len(r.content) < 200:
+                return None
+            ctype = (r.headers.get("content-type") or "").lower()
+            if "png" in ctype:
+                dest = avatar_dir() / f"{pid}.png"
+            elif "webp" in ctype:
+                dest = avatar_dir() / f"{pid}.webp"
+            dest.write_bytes(r.content)
+        return f"{_LOCAL_AVATAR_URL_PREFIX}{dest.name}"
+    except Exception:
+        logger.debug("mirror avatar failed for %s", pid, exc_info=True)
+        return None
+
+
+def mirror_avatars_for_catalog(*, limit: int = 80) -> dict[str, int]:
+    """Mirror remote avatars that are not yet on disk (for sync / CLI)."""
+    from src.situation.people import load_people_map
+
+    catalog = load_people_map()
+    people = sorted(
+        catalog.values(),
+        key=lambda p: -int(p.get("mention_count") or 0),
+    )
+    ok = skip = fail = 0
+    for person in people[:limit]:
+        pid = person.get("id") or ""
+        remote = (person.get("avatar_url") or "").strip()
+        if local_avatar_file(pid):
+            skip += 1
+            continue
+        if not remote.startswith("http"):
+            fail += 1
+            continue
+        if mirror_avatar_to_disk(pid, remote):
+            ok += 1
+        else:
+            fail += 1
+    return {"ok": ok, "skip": skip, "fail": fail, "tried": ok + skip + fail}
+
+
 def ensure_avatar(person: dict[str, Any], *, force: bool = False) -> str:
-    if not force and person.get("avatar_source") is not None:
-        return person.get("avatar_url") or ""
     pid = person.get("id")
     if not pid:
         return ""
+    # Prefer already-mirrored local file
+    local = local_avatar_file(pid)
+    if local and not force:
+        return f"{_LOCAL_AVATAR_URL_PREFIX}{local.name}"
+    if not force and person.get("avatar_source") is not None:
+        remote = person.get("avatar_url") or ""
+        if remote.startswith("http"):
+            mirrored = mirror_avatar_to_disk(pid, remote)
+            if mirrored:
+                return mirrored
+        return remote
     url = resolve_avatar_url(person)
     if url:
         set_person_avatar(pid, avatar_url=url, avatar_source="wikimedia")
-        return url
+        mirrored = mirror_avatar_to_disk(pid, url)
+        return mirrored or url
     set_person_avatar(pid, avatar_url="", avatar_source="generated")
     return ""
 

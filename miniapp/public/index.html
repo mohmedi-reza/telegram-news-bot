@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=roleWiki1" />
+  <link rel="stylesheet" href="./assets/app.css?v=foldPanels1" />
 </head>
 <body>
   <div class="app">
@@ -76,10 +76,10 @@
         <nav class="jump-strip" id="jumpStrip" aria-label="میانبر بخش‌ها">
           <button type="button" class="jump-card" data-jump="graph">
             <span class="jump-kicker">نقشه</span>
-            <strong>گراف روابط</strong>
+            <strong>نقشه روابط</strong>
             <span class="jump-meta" id="jumpGraphMeta">—</span>
           </button>
-          <button type="button" class="jump-card" data-jump="relations">
+          <button type="button" class="jump-card" data-jump="graph" data-jump-anchor="graphRelations">
             <span class="jump-kicker">رتبه‌بندی</span>
             <strong>قوی‌ترین روابط</strong>
             <span class="jump-meta" id="jumpRelMeta">—</span>
@@ -94,6 +94,11 @@
             <strong>اشخاص</strong>
             <span class="jump-meta" id="jumpPeopleMeta">—</span>
           </button>
+          <button type="button" class="jump-card" data-jump="history">
+            <span class="jump-kicker">تمدن</span>
+            <strong>تاریخ کشورها</strong>
+            <span class="jump-meta" id="jumpHistoryMeta">—</span>
+          </button>
         </nav>
       </section>
 
@@ -103,10 +108,10 @@
             <div class="toolbar-row">
               <div class="filters" id="kindFilters">
                 <button type="button" data-kind="all" class="active">همه</button>
-                <button type="button" data-kind="conflict">درگیری</button>
-                <button type="button" data-kind="entangled">دوپهلو</button>
-                <button type="button" data-kind="cooperation">همکاری</button>
-                <button type="button" data-kind="neutral">بی‌طرف</button>
+                <button type="button" data-kind="conflict"><i class="kind-dot" aria-hidden="true"></i>درگیری</button>
+                <button type="button" data-kind="entangled"><i class="kind-dot" aria-hidden="true"></i>دوپهلو</button>
+                <button type="button" data-kind="cooperation"><i class="kind-dot" aria-hidden="true"></i>همکاری</button>
+                <button type="button" data-kind="neutral"><i class="kind-dot" aria-hidden="true"></i>بی‌طرف</button>
               </div>
             </div>
             <div class="toolbar-row meta">
@@ -142,17 +147,10 @@
           </div>
 
           <div class="graph-board">
-            <aside class="actor-legend" id="actorLegend"></aside>
+            <details class="actor-legend" id="actorLegend" open></details>
             <div class="graph-wrap">
-              <div id="neural" class="cy-root" role="img" aria-label="گراف روابط بازیگران"></div>
-              <div class="edge-legend">
-                <span class="lg conflict"><i class="dot" aria-hidden="true"></i>درگیری</span>
-                <span class="lg coop"><i class="dot" aria-hidden="true"></i>همکاری</span>
-                <span class="lg entangled"><i class="dot" aria-hidden="true"></i>دوپهلو</span>
-                <span class="lg neutral"><i class="dot" aria-hidden="true"></i>بی‌طرف</span>
-              </div>
-              <p class="graph-stats" id="graphHint">…</p>
-              <p class="graph-tip">روی رابطه ضربه بزن تا تایم‌لاین خبری‌اش را ببینی · روی کشور برای فوکوس</p>
+              <div id="neural" class="cy-root" role="img" aria-label="نقشه روابط بازیگران"></div>
+              <p class="graph-tip">روی خاک کشور بزن تا انتخاب شود · روی خط رابطه → تایم‌لاین</p>
               <div class="edge-sheet" id="edgeSheet" hidden>
                 <div class="edge-sheet-inner">
                   <div class="edge-sheet-head">
@@ -168,34 +166,51 @@
                   </button>
                 </div>
               </div>
+              <div class="edge-sheet node-sheet" id="nodeSheet" hidden>
+                <div class="edge-sheet-inner">
+                  <div class="edge-sheet-head">
+                    <div class="edge-sheet-pair">
+                      <strong id="nodeSheetTitle">—</strong>
+                      <span class="edge-sheet-kind" id="nodeSheetKind">کشور</span>
+                    </div>
+                    <button type="button" class="edge-sheet-close" id="nodeSheetClose" aria-label="بستن">×</button>
+                  </div>
+                  <p class="edge-sheet-meta" id="nodeSheetMeta"></p>
+                  <button type="button" class="edge-sheet-cta" id="nodeSheetCta">
+                    مشاهده تاریخ کامل
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
-      </section>
 
-      <section class="view" data-view="relations" id="view-relations" hidden>
-        <div class="side-stack">
-          <article class="panel">
-            <div class="panel-head">
-              <div class="panel-title-block">
-                <h2>قوی‌ترین روابط</h2>
-                <p class="panel-sub">از گراف؛ ضربه بزن تا تایم‌لاین همان جفت باز شود</p>
-              </div>
-              <span class="chip" id="synapseChip">۰</span>
-            </div>
-            <div class="panel-body match-list" id="matches"></div>
+        <div class="side-stack graph-below" id="graphRelations">
+          <article class="panel panel-fold">
+            <details class="fold" id="matchesFold" open>
+              <summary class="fold-summary">
+                <div class="panel-title-block">
+                  <h2>قوی‌ترین روابط</h2>
+                  <p class="panel-sub">از همین نقشه؛ ضربه بزن تا تایم‌لاین همان جفت باز شود</p>
+                </div>
+                <span class="chip" id="synapseChip">۰</span>
+              </summary>
+              <div class="panel-body match-list" id="matches"></div>
+            </details>
           </article>
-          <article class="panel">
-            <div class="panel-head">
-              <div class="panel-title-block">
-                <h2>هرمز و محرک‌ها</h2>
-                <p class="panel-sub">فشار روی تنگه و عوامل تنش در همین بازه</p>
+          <article class="panel panel-fold">
+            <details class="fold" id="driversFold" open>
+              <summary class="fold-summary">
+                <div class="panel-title-block">
+                  <h2>هرمز و محرک‌ها</h2>
+                  <p class="panel-sub">فشار روی تنگه و عوامل تنش در همین بازه</p>
+                </div>
+              </summary>
+              <div class="panel-body">
+                <div class="hormuz" id="hormuz"></div>
+                <div class="drivers" id="drivers"></div>
               </div>
-            </div>
-            <div class="panel-body">
-              <div class="hormuz" id="hormuz"></div>
-              <div class="drivers" id="drivers"></div>
-            </div>
+            </details>
           </article>
         </div>
       </section>
@@ -227,6 +242,56 @@
             <span class="chip" id="peopleChip">۰</span>
           </div>
           <div class="panel-body people-list" id="peopleList"></div>
+        </article>
+      </section>
+
+      <section class="view" data-view="history" id="view-history" hidden>
+        <article class="panel history-panel" id="historyListPanel">
+          <div class="panel-head history-panel-head">
+            <div class="panel-title-block">
+              <h2>تاریخ کشورها</h2>
+              <p class="panel-sub" id="historyBrowseSub">نام کشور را جستجو کن</p>
+            </div>
+            <div class="history-mode" role="tablist" aria-label="حالت مرور">
+              <button type="button" class="history-mode-btn active" data-history-mode="search" role="tab" aria-selected="true">جستجو</button>
+              <button type="button" class="history-mode-btn" data-history-mode="list" role="tab" aria-selected="false">لیست</button>
+            </div>
+          </div>
+          <div class="history-search-wrap" id="historySearchWrap">
+            <label class="sr-only" for="historySearch">جستجوی کشور</label>
+            <input
+              type="search"
+              id="historySearch"
+              class="history-search"
+              placeholder="ایران، آمریکا، China، IR…"
+              autocomplete="off"
+              enterkeyhint="search"
+              inputmode="search"
+            />
+          </div>
+          <div class="panel-body history-list" id="historyList"></div>
+        </article>
+
+        <article class="panel history-detail-panel" id="historyDetailPanel" hidden>
+          <div class="history-detail-bar">
+            <button type="button" class="history-back-btn" id="historyBack" aria-label="بازگشت به فهرست">
+              <span aria-hidden="true">›</span>
+              <span>بازگشت</span>
+            </button>
+            <div class="history-detail-identity">
+              <span class="history-detail-flag" id="historyDetailFlag" aria-hidden="true"></span>
+              <div class="panel-title-block">
+                <h2 id="historyDetailTitle">—</h2>
+                <p class="panel-sub" id="historyDetailSub">—</p>
+              </div>
+            </div>
+          </div>
+          <div class="panel-body history-detail" id="historyDetail">
+            <div class="history-loading" aria-busy="true">
+              <span class="history-spinner" aria-hidden="true"></span>
+              <p class="history-muted">در حال بارگذاری…</p>
+            </div>
+          </div>
         </article>
       </section>
     </main>
@@ -261,15 +326,9 @@
       </button>
       <button type="button" class="dock-item" data-view="graph">
         <span class="dock-ico" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><circle cx="7" cy="12" r="2.2" fill="currentColor"/><circle cx="17" cy="7" r="2.2" fill="currentColor"/><circle cx="17" cy="17" r="2.2" fill="currentColor"/><path d="M9 11.2 15 8.2M9 12.8l6 3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" fill="none"><path d="M3.8 6.2 9 4.5l6 2.2 5.2-1.7v13.3L15 16.7l-6-2.2-5.2 1.7V6.2Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 4.5v10M15 6.7v10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="11.2" r="1.35" fill="currentColor"/></svg>
         </span>
-        <span class="dock-label">گراف</span>
-      </button>
-      <button type="button" class="dock-item" data-view="relations">
-        <span class="dock-ico" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M8.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM15.5 20a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" stroke-width="1.7"/><path d="M11.2 9.8 14.3 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
-        </span>
-        <span class="dock-label">روابط</span>
+        <span class="dock-label">نقشه</span>
       </button>
       <button type="button" class="dock-item" data-view="timeline">
         <span class="dock-ico" aria-hidden="true">
@@ -283,12 +342,20 @@
         </span>
         <span class="dock-label">اشخاص</span>
       </button>
+      <button type="button" class="dock-item" data-view="history">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M6 4.5h9.5A2.5 2.5 0 0 1 18 7v13.2L12.8 17 7.5 20.2V7A2.5 2.5 0 0 1 10 4.5" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M10 9h5.5M10 12.5h5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dock-label">تاریخ</span>
+      </button>
     </div>
   </nav>
 
-  <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
-  <script src="./assets/graph.js?v=tabsUx1"></script>
-  <script src="./assets/app.js?v=winAll1"></script>
+  <script src="./assets/map-config.js?v=mapAlign1"></script>
+  <script src="./assets/graph.js?v=flagFilter1"></script>
+  <script src="./assets/app.js?v=foldOpen1"></script>
 </body>
 </html>

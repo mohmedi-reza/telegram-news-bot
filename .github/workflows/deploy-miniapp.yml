@@ -10,6 +10,8 @@ on:
     paths:
       - "miniapp/**"
       - "src/situation/**"
+      - "src/history/**"
+      - "scripts/sync_history.py"
       - ".github/workflows/deploy-miniapp.yml"
 
 permissions:
@@ -105,6 +107,8 @@ jobs:
               )
               print("wrote", key, r.get("escalation_pct"))
           PY
+          # Static country-history snapshots (Pages has no live /api)
+          python scripts/sync_history.py || true
           # site root for Pages
           rm -rf _site
           mkdir -p _site

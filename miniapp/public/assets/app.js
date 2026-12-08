@@ -11,6 +11,8 @@
 
   const WINDOW_STORE_KEY = "trustnews.windowDays.v1";
   const WINDOW_VALUES = new Set(["7", "14", "30", "all"]);
+  const VIEW_STORE_KEY = "trustnews.activeView.v1";
+  const VIEW_VALUES = new Set(["status", "graph", "timeline", "people", "history"]);
 
   function readStoredWindow() {
     try {
@@ -23,6 +25,61 @@
   function saveStoredWindow(value) {
     try {
       localStorage.setItem(WINDOW_STORE_KEY, String(value));
+    } catch (_) {}
+  }
+
+  function readStoredView() {
+    // Prefer URL hash so refresh / deep-link lands on the same page
+    try {
+      const hash = String(location.hash || "").replace(/^#/, "").split("?")[0].trim();
+      if (VIEW_VALUES.has(hash)) return { view: hash, historyIso: null };
+      // #history/2024-06-06 style
+      if (hash.startsWith("history/")) {
+        const iso = hash.slice("history/".length).trim().toUpperCase();
+        if (/^[A-Z]{2}$/.test(iso)) return { view: "history", historyIso: iso };
+        return { view: "history", historyIso: null };
+      }
+    } catch (_) {}
+    try {
+      const raw = JSON.parse(localStorage.getItem(VIEW_STORE_KEY) || "null");
+      if (raw && VIEW_VALUES.has(raw.view)) {
+        return {
+          view: raw.view,
+          historyIso: raw.view === "history" ? raw.historyIso || null : null,
+        };
+      }
+      // Legacy plain string
+      if (typeof raw === "string" && VIEW_VALUES.has(raw)) {
+        return { view: raw, historyIso: null };
+      }
+    } catch (_) {}
+    try {
+      const plain = String(localStorage.getItem(VIEW_STORE_KEY) || "").trim();
+      if (VIEW_VALUES.has(plain)) return { view: plain, historyIso: null };
+    } catch (_) {}
+    return { view: "status", historyIso: null };
+  }
+
+  function saveStoredView(view, historyIso = null) {
+    if (!VIEW_VALUES.has(view)) return;
+    try {
+      localStorage.setItem(
+        VIEW_STORE_KEY,
+        JSON.stringify({
+          view,
+          historyIso: view === "history" ? historyIso || null : null,
+          savedAt: Date.now(),
+        })
+      );
+    } catch (_) {}
+    try {
+      const nextHash =
+        view === "history" && historyIso
+          ? `#history/${historyIso}`
+          : `#${view}`;
+      if (location.hash !== nextHash) {
+        history.replaceState(null, "", nextHash);
+      }
     } catch (_) {}
   }
 
@@ -42,6 +99,17 @@
   /** @type {null | {personId:string,nameFa:string,analysisIds:number[]}} */
   let timelinePersonFilter = null;
   let selectedEdge = null;
+  let selectedNode = null;
+  let historyIso = null;
+  let historySearchQ = "";
+  /** @type {"search"|"list"} */
+  let historyMode = "search";
+  const HISTORY_CACHE = new Map();
+  const PEOPLE_CACHE_KEY = "trustnews.peopleProfiles.v1";
+  const PEOPLE_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12h — specs/avatars don't need re-fetch
+  const AVATAR_CACHE = "trustnews-avatars-v1";
+  const SITUATION_CACHE_PREFIX = "trustnews.situation.v1.";
+  const SITUATION_CACHE_TTL_MS = 5 * 60 * 1000; // 5m for full board payload
   const actorSortables = [];
   const ACTOR_STORE_KEY = "trustnews.actorLayout.v1";
 
@@ -152,8 +220,26 @@
     jumpRelMeta: document.getElementById("jumpRelMeta"),
     jumpTlMeta: document.getElementById("jumpTlMeta"),
     jumpPeopleMeta: document.getElementById("jumpPeopleMeta"),
+    jumpHistoryMeta: document.getElementById("jumpHistoryMeta"),
     timelineSub: document.getElementById("timelineSub"),
     graphTip: document.querySelector(".graph-tip"),
+    nodeSheet: document.getElementById("nodeSheet"),
+    nodeSheetTitle: document.getElementById("nodeSheetTitle"),
+    nodeSheetKind: document.getElementById("nodeSheetKind"),
+    nodeSheetMeta: document.getElementById("nodeSheetMeta"),
+    nodeSheetCta: document.getElementById("nodeSheetCta"),
+    nodeSheetClose: document.getElementById("nodeSheetClose"),
+    historyList: document.getElementById("historyList"),
+    historyChip: document.getElementById("historyChip"),
+    historySearch: document.getElementById("historySearch"),
+    historySearchWrap: document.getElementById("historySearchWrap"),
+    historyBrowseSub: document.getElementById("historyBrowseSub"),
+    historyListPanel: document.getElementById("historyListPanel"),
+    historyDetailPanel: document.getElementById("historyDetailPanel"),
+    historyDetail: document.getElementById("historyDetail"),
+    historyDetailTitle: document.getElementById("historyDetailTitle"),
+    historyDetailSub: document.getElementById("historyDetailSub"),
+    historyBack: document.getElementById("historyBack"),
     methodSheet: document.getElementById("methodSheet"),
     methodSheetBody: document.getElementById("methodSheetBody"),
     methodSheetTitle: document.getElementById("methodSheetTitle"),
@@ -175,7 +261,16 @@
     </div>`;
   }
 
-  function setView(name) {
+  function setView(name, opts = {}) {
+    const scrollTop = opts.scrollTop !== false;
+    const persist = opts.persist !== false;
+    // Legacy "relations" tab now lives under the graph page
+    if (name === "relations") {
+      name = "graph";
+      opts.anchorId = opts.anchorId || "graphRelations";
+    }
+    if (!VIEW_VALUES.has(name)) name = "status";
+    const anchorId = opts.anchorId || null;
     const views = document.querySelectorAll(".view");
     for (const v of views) {
       const on = v.dataset.view === name;
@@ -188,26 +283,54 @@
       }
     }
     if (name === "graph") {
+      if (rawData) renderMatches(rawData);
       requestAnimationFrame(() => {
         try {
           graph.resize();
           setTimeout(() => {
             try {
               graph.resize();
+              // Second pass after CSS layout settles (hidden → visible)
+              if (graph.map) graph.map.invalidateSize({ animate: false });
             } catch (_) {}
-          }, 60);
+          }, 120);
         } catch (_) {}
       });
     }
     if (name === "timeline") renderTimeline();
     if (name === "people") renderPeopleList();
-    if (name === "relations" && rawData) renderMatches(rawData);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (name === "history") {
+      // Dock / jump → browse (search by default). Detail only when ISO requested.
+      if (opts.historyIso) {
+        historyIso = opts.historyIso;
+        showHistoryDetail(opts.historyIso, opts.historyMeta || {});
+      } else {
+        historyIso = null;
+        if (opts.historyMode) historyMode = opts.historyMode === "list" ? "list" : "search";
+        else historyMode = "search";
+        showHistoryList();
+      }
+    }
+    if (persist) {
+      saveStoredView(name, name === "history" ? opts.historyIso || historyIso : null);
+    }
+    if (anchorId) {
+      requestAnimationFrame(() => {
+        const target = document.getElementById(anchorId);
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        if (scrollTop) window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    } else if (scrollTop) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }
 
-  function jumpTo(view) {
+  function jumpTo(view, anchorId = null) {
     if (!view) return;
-    setView(view);
+    setView(view, { anchorId });
   }
 
   if (el.dock) {
@@ -222,14 +345,26 @@
     el.jumpStrip.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-jump]");
       if (!btn) return;
-      jumpTo(btn.dataset.jump);
+      jumpTo(btn.dataset.jump, btn.dataset.jumpAnchor || null);
     });
   }
 
   document.addEventListener("click", (e) => {
     const btn = e.target.closest(".empty-action[data-jump]");
     if (!btn) return;
-    jumpTo(btn.dataset.jump);
+    const jump = btn.dataset.jump;
+    if (jump === "history-list") {
+      setView("history", { scrollTop: true });
+      setHistoryMode("list");
+      return;
+    }
+    jumpTo(jump, btn.dataset.jumpAnchor || null);
+  });
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-history-mode]");
+    if (!btn) return;
+    setHistoryMode(btn.dataset.historyMode === "list" ? "list" : "search");
   });
 
   function hideMethodSheet() {
@@ -337,7 +472,46 @@
   function hideEdgeSheet() {
     selectedEdge = null;
     if (el.edgeSheet) el.edgeSheet.hidden = true;
-    if (el.graphTip) el.graphTip.hidden = false;
+    if (!selectedNode && el.graphTip) el.graphTip.hidden = false;
+  }
+
+  function hideNodeSheet() {
+    selectedNode = null;
+    if (el.nodeSheet) el.nodeSheet.hidden = true;
+    if (!selectedEdge && el.graphTip) el.graphTip.hidden = false;
+  }
+
+  function isoFromActor(node) {
+    if (!node) return "";
+    const code = String(node.flag_code || "").trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(code) && code !== "EU") return code;
+    return "";
+  }
+
+  function showNodeSheet(node) {
+    selectedNode = node;
+    if (!el.nodeSheet || !node) {
+      hideNodeSheet();
+      return;
+    }
+    hideEdgeSheet();
+    if (el.graphTip) el.graphTip.hidden = true;
+    const iso = isoFromActor(node);
+    const isState = (node.kind || "state") === "state" && Boolean(iso);
+    el.nodeSheetTitle.textContent = node.label || node.id || "—";
+    el.nodeSheetKind.textContent = isState ? (iso || "کشور") : "بازیگر غیرکشوری";
+    const bits = [];
+    if (iso) bits.push(iso);
+    if (node.mentions) bits.push(`${node.mentions} اشاره در بازه`);
+    el.nodeSheetMeta.textContent = bits.join(" · ") || "برای فوکوس روی گراف انتخاب شد";
+    if (el.nodeSheetCta) {
+      el.nodeSheetCta.disabled = !isState;
+      el.nodeSheetCta.textContent = isState
+        ? "مشاهده تاریخ کامل"
+        : "تاریخ فقط برای کشورها";
+      el.nodeSheetCta.hidden = false;
+    }
+    el.nodeSheet.hidden = false;
   }
 
   function showEdgeSheet(edge) {
@@ -373,17 +547,51 @@
       hideEdgeSheet();
       return;
     }
+    hideNodeSheet();
     showEdgeSheet(edge);
   };
-  graph.onBackgroundTap = () => hideEdgeSheet();
+  graph.onNodeSelect = (node) => {
+    if (!node) {
+      hideNodeSheet();
+      return;
+    }
+    hideEdgeSheet();
+    showNodeSheet(node);
+  };
+  graph.onBackgroundTap = () => {
+    hideEdgeSheet();
+    hideNodeSheet();
+  };
 
   if (el.edgeSheetClose) {
     el.edgeSheetClose.addEventListener("click", () => {
       hideEdgeSheet();
       try {
         graph.clearEdgeFocus({ silent: true });
-        graph.clearFocus();
+        graph.clearFocus({ silent: true });
+        hideNodeSheet();
       } catch (_) {}
+    });
+  }
+
+  if (el.nodeSheetClose) {
+    el.nodeSheetClose.addEventListener("click", () => {
+      hideNodeSheet();
+      try {
+        graph.clearFocus({ silent: true });
+      } catch (_) {}
+    });
+  }
+
+  if (el.nodeSheetCta) {
+    el.nodeSheetCta.addEventListener("click", () => {
+      if (!selectedNode) return;
+      const iso = isoFromActor(selectedNode);
+      if (!iso) return;
+      openCountryHistory(iso, {
+        nameFa: selectedNode.label,
+        flag: selectedNode.flag,
+      });
     });
   }
 
@@ -404,6 +612,473 @@
     el.edgeSheetCta.addEventListener("click", () => {
       if (!selectedEdge) return;
       openPairTimeline(selectedEdge);
+    });
+  }
+
+  /** Curated countries always available in History tab (ISO → fa/en/flag emoji). */
+  const HISTORY_SEED = [
+    { iso: "IR", name_fa: "ایران", name_en: "Iran", flag: "🇮🇷" },
+    { iso: "US", name_fa: "ایالات متحده آمریکا", name_en: "United States", flag: "🇺🇸" },
+    { iso: "RU", name_fa: "روسیه", name_en: "Russia", flag: "🇷🇺" },
+    { iso: "CN", name_fa: "چین", name_en: "China", flag: "🇨🇳" },
+    { iso: "IL", name_fa: "اسرائیل", name_en: "Israel", flag: "🇮🇱" },
+    { iso: "PS", name_fa: "فلسطین", name_en: "Palestine", flag: "🇵🇸" },
+    { iso: "SA", name_fa: "عربستان سعودی", name_en: "Saudi Arabia", flag: "🇸🇦" },
+    { iso: "TR", name_fa: "ترکیه", name_en: "Turkey", flag: "🇹🇷" },
+    { iso: "IQ", name_fa: "عراق", name_en: "Iraq", flag: "🇮🇶" },
+    { iso: "SY", name_fa: "سوریه", name_en: "Syria", flag: "🇸🇾" },
+    { iso: "LB", name_fa: "لبنان", name_en: "Lebanon", flag: "🇱🇧" },
+    { iso: "YE", name_fa: "یمن", name_en: "Yemen", flag: "🇾🇪" },
+    { iso: "AF", name_fa: "افغانستان", name_en: "Afghanistan", flag: "🇦🇫" },
+    { iso: "PK", name_fa: "پاکستان", name_en: "Pakistan", flag: "🇵🇰" },
+    { iso: "EG", name_fa: "مصر", name_en: "Egypt", flag: "🇪🇬" },
+    { iso: "AE", name_fa: "امارات", name_en: "UAE", flag: "🇦🇪" },
+    { iso: "QA", name_fa: "قطر", name_en: "Qatar", flag: "🇶🇦" },
+    { iso: "GB", name_fa: "بریتانیا", name_en: "United Kingdom", flag: "🇬🇧" },
+    { iso: "FR", name_fa: "فرانسه", name_en: "France", flag: "🇫🇷" },
+    { iso: "DE", name_fa: "آلمان", name_en: "Germany", flag: "🇩🇪" },
+    { iso: "JP", name_fa: "ژاپن", name_en: "Japan", flag: "🇯🇵" },
+    { iso: "IN", name_fa: "هند", name_en: "India", flag: "🇮🇳" },
+    { iso: "UA", name_fa: "اوکراین", name_en: "Ukraine", flag: "🇺🇦" },
+  ];
+
+  function flagImg(code, emoji) {
+    const c = String(code || "").toLowerCase();
+    if (/^[a-z]{2}$/.test(c)) {
+      return `<img class="flag" src="https://flagcdn.com/w40/${c}.png" alt="" loading="lazy" />`;
+    }
+    return `<span class="emoji-flag" aria-hidden="true">${esc(emoji || "🏳️")}</span>`;
+  }
+
+  function collectHistoryCountries() {
+    const byIso = new Map();
+    for (const s of HISTORY_SEED) {
+      byIso.set(s.iso, { ...s, active: false });
+    }
+    const nodes = rawData?.graph?.nodes || [];
+    for (const n of nodes) {
+      if ((n.kind || "state") !== "state") continue;
+      const iso = isoFromActor(n);
+      if (!iso) continue;
+      const prev = byIso.get(iso) || {
+        iso,
+        name_fa: n.label || iso,
+        name_en: "",
+        flag: n.flag || "",
+      };
+      byIso.set(iso, {
+        ...prev,
+        name_fa: n.label || prev.name_fa,
+        flag: n.flag || prev.flag,
+        active: (n.mentions || 0) > 0,
+        mentions: n.mentions || 0,
+      });
+    }
+    return [...byIso.values()].sort((a, b) => {
+      if (Boolean(b.active) !== Boolean(a.active)) return b.active ? 1 : -1;
+      return String(a.name_fa).localeCompare(String(b.name_fa), "fa");
+    });
+  }
+
+  function showHistoryList() {
+    historyIso = null;
+    if (el.historyListPanel) el.historyListPanel.hidden = false;
+    if (el.historyDetailPanel) el.historyDetailPanel.hidden = true;
+    syncHistoryModeChrome();
+    renderHistoryBrowse();
+    if (historyMode === "search" && el.historySearch) {
+      requestAnimationFrame(() => {
+        try {
+          el.historySearch.focus({ preventScroll: true });
+        } catch (_) {}
+      });
+    }
+  }
+
+  function normalizeHistoryQuery(s) {
+    return String(s || "")
+      .trim()
+      .toLowerCase()
+      .replace(/ي/g, "ی")
+      .replace(/ك/g, "ک")
+      .replace(/[\u064B-\u065F\u0670]/g, "")
+      .replace(/\s+/g, " ");
+  }
+
+  function historyMatchScore(row, q) {
+    if (!q) return 0;
+    const fa = normalizeHistoryQuery(row.name_fa);
+    const en = normalizeHistoryQuery(row.name_en);
+    const iso = String(row.iso || "").toLowerCase();
+    if (iso === q) return 100;
+    if (fa === q || en === q) return 95;
+    if (fa.startsWith(q) || en.startsWith(q)) return 80;
+    if (iso.startsWith(q)) return 75;
+    if (fa.includes(q) || en.includes(q)) return 60;
+    // token / partial: "امریکا" ≈ "آمریکا", "usa" via en
+    const compact = (t) => t.replace(/[\s\-_]/g, "");
+    const qc = compact(q);
+    if (qc && (compact(fa).includes(qc) || compact(en).includes(qc))) return 50;
+    return 0;
+  }
+
+  function syncHistoryModeChrome() {
+    const mode = historyMode === "list" ? "list" : "search";
+    historyMode = mode;
+    for (const btn of document.querySelectorAll("[data-history-mode]")) {
+      const on = btn.dataset.historyMode === mode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    }
+    if (el.historySearchWrap) el.historySearchWrap.hidden = mode === "list";
+    if (el.historyBrowseSub) {
+      el.historyBrowseSub.textContent =
+        mode === "list" ? "همه کشورها · ضربه بزن تا باز شود" : "نام کشور را جستجو کن";
+    }
+  }
+
+  function setHistoryMode(mode) {
+    historyMode = mode === "list" ? "list" : "search";
+    if (historyMode === "list") historySearchQ = "";
+    if (el.historySearch && historyMode === "list") el.historySearch.value = "";
+    syncHistoryModeChrome();
+    renderHistoryBrowse();
+    if (historyMode === "search" && el.historySearch) {
+      requestAnimationFrame(() => {
+        try {
+          el.historySearch.focus({ preventScroll: true });
+        } catch (_) {}
+      });
+    }
+  }
+
+  function historyRowHtml(r) {
+    const sub = [r.iso, r.active ? "فعال در گراف" : r.name_en].filter(Boolean).join(" · ");
+    const activeCls = r.active ? " is-active" : "";
+    return `<button type="button" class="history-row${activeCls}" data-history-iso="${escAttr(r.iso)}">
+      ${flagImg(r.iso, r.flag)}
+      <span class="meta">
+        <strong>${esc(r.name_fa)}</strong>
+        <span>${esc(sub)}</span>
+      </span>
+      <span class="chev" aria-hidden="true">‹</span>
+    </button>`;
+  }
+
+  function historyChipHtml(r) {
+    return `<button type="button" class="history-chip" data-history-iso="${escAttr(r.iso)}">${flagImg(r.iso, r.flag)}<span>${esc(r.name_fa)}</span></button>`;
+  }
+
+  function renderHistoryBrowse() {
+    if (!el.historyList) return;
+    const all = collectHistoryCountries();
+    if (el.jumpHistoryMeta) {
+      el.jumpHistoryMeta.textContent = `${all.length} کشور`;
+    }
+
+    // —— List mode: full directory with sections ——
+    if (historyMode === "list") {
+      if (el.historyChip) el.historyChip.textContent = String(all.length);
+      if (!all.length) {
+        el.historyList.innerHTML = emptyState({
+          title: "کشوری نیست",
+          hint: "بعد از لود وضعیت، کشورها اینجا می‌آیند.",
+        });
+        return;
+      }
+      const active = all.filter((r) => r.active);
+      const rest = all.filter((r) => !r.active);
+      const parts = [];
+      if (active.length) {
+        parts.push(`<div class="history-section">
+          <p class="history-suggest-label">فعال در گراف · ${active.length}</p>
+          ${active.map(historyRowHtml).join("")}
+        </div>`);
+      }
+      if (rest.length) {
+        parts.push(`<div class="history-section">
+          <p class="history-suggest-label">سایر کشورها · ${rest.length}</p>
+          ${rest.map(historyRowHtml).join("")}
+        </div>`);
+      }
+      el.historyList.innerHTML = parts.join("");
+      return;
+    }
+
+    // —— Search mode (default): suggestions / matches ——
+    const q = normalizeHistoryQuery(historySearchQ);
+    if (!q) {
+      const active = all.filter((r) => r.active).slice(0, 10);
+      const popular = HISTORY_SEED.slice(0, 8);
+      if (el.historyChip) el.historyChip.textContent = String(all.length);
+      const blocks = [];
+      if (active.length) {
+        blocks.push(`<div class="history-suggest">
+          <p class="history-suggest-label">فعال در گراف</p>
+          <div class="history-chips">${active.map(historyChipHtml).join("")}</div>
+        </div>`);
+      }
+      blocks.push(`<div class="history-suggest">
+        <p class="history-suggest-label">پیشنهاد سریع</p>
+        <div class="history-chips">${popular.map(historyChipHtml).join("")}</div>
+        <p class="history-hint">نام فارسی، انگلیسی یا کد ISO را بنویس — یا از «لیست» همه را ببین.</p>
+      </div>`);
+      el.historyList.innerHTML = blocks.join("");
+      return;
+    }
+
+    const ranked = all
+      .map((r) => ({ r, score: historyMatchScore(r, q) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || String(a.r.name_fa).localeCompare(String(b.r.name_fa), "fa"))
+      .slice(0, 12)
+      .map((x) => x.r);
+
+    if (el.historyChip) el.historyChip.textContent = String(ranked.length);
+    if (!ranked.length) {
+      el.historyList.innerHTML = emptyState({
+        title: "نتیجه‌ای نبود",
+        hint: "املا را عوض کن یا از تب «لیست» همه کشورها را ببین.",
+        actionLabel: "نمایش لیست کامل",
+        actionView: "history-list",
+      });
+      return;
+    }
+    el.historyList.innerHTML =
+      `<div class="history-section">
+        <p class="history-suggest-label">${ranked.length} نتیجه</p>
+        ${ranked.map(historyRowHtml).join("")}
+      </div>`;
+  }
+
+  // Keep old name used elsewhere
+  function renderHistoryList() {
+    renderHistoryBrowse();
+  }
+
+  function fmtYear(y) {
+    if (y == null || y === "") return "؟";
+    const n = Number(y);
+    if (!Number.isFinite(n)) return String(y);
+    if (n < 0) return `${Math.abs(n)} پ.م`;
+    return String(n);
+  }
+
+  function fmtSpan(start, end) {
+    if (start == null && end == null) return "";
+    if (end == null) return `${fmtYear(start)} – اکنون`;
+    return `${fmtYear(start)} – ${fmtYear(end)}`;
+  }
+
+  function openCountryHistory(iso, meta = {}) {
+    const code = String(iso || "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(code)) return;
+    hideNodeSheet();
+    hideEdgeSheet();
+    setView("history", {
+      scrollTop: true,
+      historyIso: code,
+      historyMeta: meta,
+    });
+  }
+
+  function setHistoryDetailChrome(code, meta = {}) {
+    const seed = HISTORY_SEED.find((s) => s.iso === code);
+    const fromGraph = (rawData?.graph?.nodes || []).find((n) => isoFromActor(n) === code);
+    const title = meta.nameFa || seed?.name_fa || fromGraph?.label || code;
+    const flagEmoji = meta.flag || seed?.flag || fromGraph?.flag || "";
+    if (el.historyDetailTitle) el.historyDetailTitle.textContent = title;
+    const flagEl = document.getElementById("historyDetailFlag");
+    if (flagEl) flagEl.innerHTML = flagImg(code, flagEmoji);
+    return { title, seed };
+  }
+
+  async function showHistoryDetail(iso, meta = {}) {
+    const code = String(iso || "").trim().toUpperCase();
+    historyIso = code;
+    if (el.historyListPanel) el.historyListPanel.hidden = true;
+    if (el.historyDetailPanel) el.historyDetailPanel.hidden = false;
+    setHistoryDetailChrome(code, meta);
+    if (el.historyDetailSub) el.historyDetailSub.textContent = `${code} · در حال بارگذاری…`;
+    if (el.historyDetail) {
+      el.historyDetail.innerHTML = `<div class="history-loading" aria-busy="true">
+        <span class="history-spinner" aria-hidden="true"></span>
+        <p class="history-muted">در حال دریافت تاریخ…</p>
+      </div>`;
+    }
+
+    let data = HISTORY_CACHE.get(code);
+    if (!data) {
+      try {
+        data = await fetchCountryHistory(code);
+        if (data && data.ok !== false) HISTORY_CACHE.set(code, data);
+      } catch (err) {
+        if (el.historyDetail) {
+          el.historyDetail.innerHTML = `<div class="history-loading">
+            <p class="history-muted">نتوانستیم تاریخ را بیاوریم.<br/>${esc(String(err.message || err))}</p>
+            <button type="button" class="edge-sheet-cta" id="historyRetry">تلاش دوباره</button>
+          </div>`;
+          const retry = document.getElementById("historyRetry");
+          if (retry) {
+            retry.addEventListener("click", () => {
+              HISTORY_CACHE.delete(code);
+              showHistoryDetail(code, meta);
+            });
+          }
+        }
+        if (el.historyDetailSub) el.historyDetailSub.textContent = code;
+        return;
+      }
+    }
+    if (historyIso !== code) return; // user navigated away
+    renderHistoryDetail(data);
+  }
+
+  async function fetchCountryHistory(iso) {
+    const code = String(iso || "").trim().toUpperCase();
+    // Static Pages first (GitHub Pages has no FastAPI), then live API for local/dev.
+    const tries = [
+      `./data/history/${code}.json`,
+      `/api/countries/${code}/history?lang=fa&texts=1&enrich=0&dev=1`,
+      `/api/countries/${code}/history?lang=fa&texts=1&enrich=0`,
+    ];
+    let lastErr = null;
+    for (const url of tries) {
+      try {
+        const isApi = url.startsWith("/api/");
+        const res = await fetch(url, {
+          headers: isApi ? authHeaders() : {},
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!data || typeof data !== "object") throw new Error("پاسخ نامعتبر");
+        return data;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error("فایل/API تاریخ در دسترس نیست");
+  }
+
+  function renderHistoryDetail(data) {
+    if (!el.historyDetail || !data) return;
+    const c = data.country || {};
+    const n = data.narrative || {};
+    const counts = data.counts || {};
+    const code = c.iso || historyIso || "";
+    setHistoryDetailChrome(code, { nameFa: c.name_fa || c.name_en });
+    if (el.historyDetailSub) {
+      const bits = [
+        code,
+        c.capital_fa ? `پایتخت ${c.capital_fa}` : "",
+        counts.polities != null ? `${counts.polities} حکومت` : "",
+        counts.rulers != null ? `${counts.rulers} حاکم` : "",
+        counts.periods != null ? `${counts.periods} دوره` : "",
+      ].filter(Boolean);
+      el.historyDetailSub.textContent = bits.join(" · ");
+    }
+
+    const periodTexts = new Map(
+      (n.period_texts || []).map((p) => [String(p.title || "").trim(), p.text || ""])
+    );
+    const periodsHtml = (n.periods || [])
+      .map((p) => {
+        const title = String(p.title || "").trim();
+        const body = String(p.text || periodTexts.get(title) || "").trim();
+        const span = fmtSpan(p.start_year, p.end_year);
+        return `<details class="history-period">
+          <summary><span>${esc(title)}</span>${span ? `<span class="history-muted">${esc(span)}</span>` : ""}</summary>
+          ${body ? `<div class="body">${esc(body)}</div>` : `<p class="history-muted">متن این بخش در پاسخ نبود.</p>`}
+        </details>`;
+      })
+      .join("");
+
+    const politiesHtml = (data.polities || [])
+      .slice(0, 80)
+      .map((p) => {
+        const name = p.name_fa || p.name_en || p.id;
+        const span = fmtSpan(p.start_year, p.end_year);
+        const dur =
+          p.duration_years != null ? `${p.duration_years} سال` : "";
+        return `<div class="history-polity">
+          <strong>${esc(name)}</strong>
+          <span>${esc([p.type, span, dur].filter(Boolean).join(" · "))}</span>
+        </div>`;
+      })
+      .join("");
+
+    const rulersHtml = (data.rulers || [])
+      .slice(0, 80)
+      .map((r) => {
+        const span = fmtSpan(r.start_year, r.end_year);
+        const dur =
+          r.duration_years != null ? `${r.duration_years} سال` : "";
+        return `<div class="history-ruler">
+          <strong>${esc(r.name_fa || r.qid)}</strong>
+          <span>${esc([r.position_fa, span, dur, r.dynasty_fa].filter(Boolean).join(" · "))}</span>
+        </div>`;
+      })
+      .join("");
+
+    const wikiLink = n.url
+      ? `<a class="history-source-link" href="${escAttr(n.url)}" target="_blank" rel="noopener">منبع ویکی‌پدیا</a>`
+      : "";
+
+    el.historyDetail.innerHTML = `
+      <div class="history-hero">
+        <div class="history-stats">
+          <span class="chip">${esc(String(counts.polities ?? 0))} حکومت/قوم</span>
+          <span class="chip">${esc(String(counts.rulers ?? 0))} حاکم</span>
+          <span class="chip">${esc(String(counts.periods ?? 0))} دوره</span>
+        </div>
+        ${n.summary ? `<p class="summary">${esc(n.summary)}</p>` : `<p class="history-muted">خلاصه روایی در دسترس نیست.</p>`}
+        ${wikiLink}
+      </div>
+      <div class="history-block">
+        <h3>بازه‌های تاریخی</h3>
+        <div class="history-stack">${periodsHtml || `<p class="history-muted">دوره‌ای یافت نشد.</p>`}</div>
+      </div>
+      <div class="history-block">
+        <h3>حکومت‌ها و اقوام</h3>
+        <div class="history-stack">${politiesHtml || `<p class="history-muted">موردی یافت نشد.</p>`}</div>
+      </div>
+      <div class="history-block">
+        <h3>حاکمان</h3>
+        <div class="history-stack">${rulersHtml || `<p class="history-muted">فهرست حاکم برای این کشور در Wikidata محدود است؛ حکومت‌ها را از بخش بالا ببین.</p>`}</div>
+      </div>
+    `;
+  }
+
+  if (el.historyList) {
+    el.historyList.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-history-iso]");
+      if (!btn) return;
+      openCountryHistory(btn.dataset.historyIso);
+    });
+  }
+  if (el.historyBack) {
+    el.historyBack.addEventListener("click", () => {
+      setView("history", { scrollTop: true, historyMode });
+    });
+  }
+  if (el.historySearch) {
+    el.historySearch.addEventListener("input", () => {
+      historySearchQ = el.historySearch.value || "";
+      if (historyMode !== "search") setHistoryMode("search");
+      else renderHistoryBrowse();
+    });
+    el.historySearch.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const q = normalizeHistoryQuery(historySearchQ);
+      if (!q) return;
+      const all = collectHistoryCountries();
+      const best = all
+        .map((r) => ({ r, score: historyMatchScore(r, q) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)[0];
+      if (best) openCountryHistory(best.r.iso, { nameFa: best.r.name_fa });
     });
   }
 
@@ -436,6 +1111,103 @@
     return s[0];
   }
 
+  function readPeopleProfileCache() {
+    try {
+      const raw = localStorage.getItem(PEOPLE_CACHE_KEY);
+      if (!raw) return {};
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== "object" || !data.profiles) return {};
+      if (Date.now() - Number(data.savedAt || 0) > PEOPLE_CACHE_TTL_MS) return {};
+      return data.profiles || {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writePeopleProfileCache(people) {
+    try {
+      const prev = readPeopleProfileCache();
+      const profiles = { ...prev };
+      for (const p of people || []) {
+        if (!p?.id) continue;
+        profiles[p.id] = {
+          id: p.id,
+          name_fa: p.name_fa || "",
+          name_en: p.name_en || "",
+          country_fa: p.country_fa || "",
+          country_flag: p.country_flag || "",
+          role_fa: p.role_fa || "",
+          avatar_url: p.avatar_url || "",
+          avatar_source: p.avatar_source || null,
+          updated_at: Date.now(),
+        };
+      }
+      localStorage.setItem(
+        PEOPLE_CACHE_KEY,
+        JSON.stringify({ savedAt: Date.now(), profiles })
+      );
+    } catch (_) {}
+  }
+
+  function mergePeopleWithCache(people) {
+    const cached = readPeopleProfileCache();
+    return (people || []).map((p) => {
+      const c = cached[p.id];
+      if (!c) return p;
+      // Prefer cached avatar/role/name when live payload is empty
+      return {
+        ...p,
+        name_fa: p.name_fa || c.name_fa,
+        name_en: p.name_en || c.name_en,
+        country_fa: p.country_fa || c.country_fa,
+        country_flag: p.country_flag || c.country_flag,
+        role_fa: p.role_fa || c.role_fa,
+        avatar_url: p.avatar_url || c.avatar_url,
+        avatar_source: p.avatar_source != null ? p.avatar_source : c.avatar_source,
+      };
+    });
+  }
+
+  async function warmAvatarCache(people) {
+    if (!("caches" in window)) return;
+    try {
+      const cache = await caches.open(AVATAR_CACHE);
+      const urls = (people || [])
+        .map((p) => (p.avatar_url || "").trim())
+        .filter((u) => u && (u.startsWith("http") || u.startsWith("./") || u.startsWith("/")));
+      await Promise.all(
+        urls.slice(0, 40).map(async (url) => {
+          try {
+            const hit = await cache.match(url);
+            if (hit) return;
+            const abs = new URL(url, window.location.href).href;
+            const res = await fetch(abs, {
+              mode: "cors",
+              credentials: "omit",
+              cache: "force-cache",
+              referrerPolicy: "no-referrer",
+            });
+            if (res.ok) await cache.put(url, res.clone());
+          } catch (_) {}
+        })
+      );
+    } catch (_) {}
+  }
+
+  async function cachedAvatarSrc(url) {
+    const u = (url || "").trim();
+    if (!u || !("caches" in window)) return u;
+    try {
+      const cache = await caches.open(AVATAR_CACHE);
+      const hit = await cache.match(u);
+      if (hit) {
+        const blob = await hit.blob();
+        return URL.createObjectURL(blob);
+      }
+    } catch (_) {}
+    return u;
+  }
+
   function personAvatarHtml(p) {
     const name = p.name_fa || p.name_en || "?";
     const url = (p.avatar_url || "").trim();
@@ -443,9 +1215,20 @@
     const initial = `<span class="person-initial">${esc(personInitial(name))}</span>`;
     const flagHtml = flag ? `<span class="person-flag">${esc(flag)}</span>` : "";
     if (url) {
-      return `<span class="person-avatar has-photo" aria-hidden="true">${initial}<img src="${escAttr(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />${flagHtml}</span>`;
+      return `<span class="person-avatar has-photo" aria-hidden="true">${initial}<img data-avatar-src="${escAttr(url)}" src="${escAttr(url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" />${flagHtml}</span>`;
     }
     return `<span class="person-avatar is-generated" aria-hidden="true">${initial}${flagHtml}</span>`;
+  }
+
+  async function hydrateAvatarImages(root) {
+    if (!root || !("caches" in window)) return;
+    const imgs = root.querySelectorAll("img[data-avatar-src]");
+    for (const img of imgs) {
+      const src = img.getAttribute("data-avatar-src");
+      if (!src) continue;
+      const local = await cachedAvatarSrc(src);
+      if (local && local !== img.src) img.src = local;
+    }
   }
 
   function openPersonTimeline(person) {
@@ -492,9 +1275,11 @@
 
   function renderPeopleList() {
     if (!el.peopleList) return;
-    const people = [...(rawData?.people || [])].sort(
+    const people = mergePeopleWithCache([...(rawData?.people || [])]).sort(
       (a, b) => (b.mentions || 0) - (a.mentions || 0)
     );
+    writePeopleProfileCache(people);
+    warmAvatarCache(people);
     if (el.peopleChip) el.peopleChip.textContent = String(people.length);
     if (!people.length) {
       el.peopleList.innerHTML = emptyState({
@@ -520,6 +1305,7 @@
         </button>`;
       })
       .join("");
+    hydrateAvatarImages(el.peopleList);
   }
 
   if (el.peopleList) {
@@ -722,8 +1508,8 @@
       : pairFilter
         ? emptyState({
             title: "خبری برای این رابطه نیست",
-            hint: "می‌توانی از گراف رابطهٔ دیگری انتخاب کنی.",
-            actionLabel: "بازگشت به گراف",
+            hint: "می‌توانی از نقشه رابطهٔ دیگری انتخاب کنی.",
+            actionLabel: "بازگشت به نقشه",
             actionView: "graph",
           })
         : emptyState({
@@ -794,6 +1580,9 @@
     if (el.jumpPeopleMeta) {
       el.jumpPeopleMeta.textContent = people ? `${people} نفر` : "شخصی نیست";
     }
+    if (el.jumpHistoryMeta) {
+      el.jumpHistoryMeta.textContent = `${collectHistoryCountries().length} کشور`;
+    }
   }
 
   function timelineFullText(t) {
@@ -859,7 +1648,7 @@
   function syncStrengthChrome() {
     if (!el.minStrengthVal) return;
     const active = minStrength > 0;
-    el.minStrengthVal.textContent = active ? `≥${minStrength}` : "همه";
+    el.minStrengthVal.textContent = active ? `≥ ${minStrength}` : "همه";
     el.minStrengthVal.classList.toggle("is-active", active);
     if (el.strengthClear) el.strengthClear.hidden = !active;
     if (el.minStrength) {
@@ -936,8 +1725,39 @@
     return h;
   }
 
+  function readSituationCache(key) {
+    try {
+      const raw = localStorage.getItem(SITUATION_CACHE_PREFIX + key);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data?.payload || Date.now() - Number(data.savedAt || 0) > SITUATION_CACHE_TTL_MS) {
+        return null;
+      }
+      return data.payload;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeSituationCache(key, payload) {
+    try {
+      localStorage.setItem(
+        SITUATION_CACHE_PREFIX + key,
+        JSON.stringify({ savedAt: Date.now(), payload })
+      );
+    } catch (_) {}
+  }
+
   async function fetchSituation() {
     const fileKey = windowKey === "all" ? "all" : String(days);
+    const cached = readSituationCache(fileKey);
+    if (cached) {
+      // Still merge people profiles from long-lived people cache
+      if (Array.isArray(cached.people)) {
+        cached.people = mergePeopleWithCache(cached.people);
+      }
+      return cached;
+    }
     const tries = [
       `/api/situation?days=${days}&dev=1`,
       `/api/situation?days=${days}`,
@@ -948,12 +1768,21 @@
     let lastErr;
     for (const url of tries) {
       try {
+        const isApi = url.startsWith("/api/");
         const res = await fetch(url, {
-          headers: url.startsWith("/api/") ? authHeaders() : {},
-          cache: "no-store",
+          headers: isApi ? authHeaders() : {},
+          // Static JSON + avatars: allow browser HTTP cache; API uses server TTL
+          cache: isApi ? "no-cache" : "force-cache",
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return await res.json();
+        const data = await res.json();
+        if (Array.isArray(data.people)) {
+          data.people = mergePeopleWithCache(data.people);
+          writePeopleProfileCache(data.people);
+          warmAvatarCache(data.people);
+        }
+        writeSituationCache(fileKey, data);
+        return data;
       } catch (err) {
         lastErr = err;
       }
@@ -977,6 +1806,7 @@
   }
 
   async function load() {
+    const restored = readStoredView();
     try {
       timelinePairFilter = null;
       timelinePersonFilter = null;
@@ -987,13 +1817,30 @@
         if (b) rawData.briefing = b;
       }
       render(rawData);
+      // After data is ready, restore the tab the user was on (refresh / reopen)
+      setView(restored.view, {
+        scrollTop: false,
+        historyIso: restored.historyIso || null,
+        persist: true,
+      });
     } catch (err) {
       el.band.textContent = "خطا";
       if (el.pct) el.pct.textContent = "—";
       if (el.tmStatus) el.tmStatus.dataset.band = "watch";
       if (el.graphHint) el.graphHint.textContent = String(err.message || err);
+      setView(restored.view, { scrollTop: false, persist: false });
     }
   }
+
+  // Browser back/forward or manual hash change → switch tab without full reload
+  window.addEventListener("hashchange", () => {
+    const restored = readStoredView();
+    setView(restored.view, {
+      scrollTop: true,
+      historyIso: restored.historyIso || null,
+      persist: true,
+    });
+  });
 
   function edgePower(e) {
     const s = Number(e?.strength);
@@ -1034,26 +1881,12 @@
     const enabled = enabledActorSet(candidates);
     graph.setFilters({
       kind,
-      // null = همه روشن؛ فقط وقتی چیزی خاموش است فیلتر بازیگر فعال شود
-      actors:
-        actorOff.size === 0
-          ? null
-          : enabled.size
-            ? enabled
-            : new Set(["__none__"]),
+      // Always an explicit allow-list so toggles + kind/strength hide flags on the map
+      actors: enabled.size ? enabled : new Set(["__none__"]),
       minStrength,
     });
     graph.applyFilters();
     const stats = rawData.graph.stats || {};
-    const allNodes = (rawData.graph.nodes || []).filter((n) => (n.mentions || 0) > 0);
-    const allEdges = rawData.graph.edges || [];
-    if (el.graphHint) {
-      const filtered =
-        kind !== "all" || minStrength > 0 || actorOff.size > 0;
-      el.graphHint.textContent = filtered
-        ? `${graph.nodes.length} از ${allNodes.length} کشور · ${graph.edges.length} از ${allEdges.length} رابطه`
-        : `${graph.nodes.length} کشور · ${graph.edges.length} رابطه`;
-    }
     if (el.synapseChip) {
       el.synapseChip.textContent = `${stats.synapses || 0} سیناپس`;
     }
@@ -1109,7 +1942,7 @@
               <span class="drag-handle" aria-hidden="true">⋮⋮</span>
               ${flagHtml(n)}
               <span class="name">${esc(n.label)}</span>
-              <label class="switch" title="${on ? "نمایش در گراف" : "مخفی از گراف"}">
+              <label class="switch" title="${on ? "نمایش در نقشه" : "مخفی از نقشه"}">
                 <input type="checkbox" data-actor-toggle="${escAttr(n.id)}" ${on ? "checked" : ""} />
                 <span></span>
               </label>
@@ -1125,9 +1958,20 @@
       })
       .join("");
 
-    el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${
-      blocks || `<div class="row off">${empty}</div>`
-    }`;
+    const total = (candidates || []).length;
+    const hidden = actorOff.size;
+    const wasOpen = el.actorLegend.open;
+    const firstPaint = !el.actorLegend.dataset.ready;
+    el.actorLegend.innerHTML = `
+      <summary class="title">
+        <span>نمایش کشورها · ${total}${hidden ? ` · ${hidden} مخفی` : ""}</span>
+      </summary>
+      <div class="actor-legend-body">
+        ${blocks || `<div class="row off">${empty}</div>`}
+      </div>`;
+    el.actorLegend.dataset.ready = "1";
+    // Keep open by default; preserve user toggle across re-renders
+    el.actorLegend.open = firstPaint ? true : wasOpen;
 
     el.actorLegend.onchange = (e) => {
       const input = e.target.closest("input[data-actor-toggle]");
@@ -1187,28 +2031,28 @@
           const mode = modeFa[m.mode] || modeFa.direct;
           const stance = stanceFa[m.stance] || kindFa[m.kind] || "";
           return `
-          <button type="button" class="match-row match-row-btn" data-edge-idx="${i}">
-            <div>
+          <button type="button" class="match-row" data-edge-idx="${i}">
+            <div class="match-row-main">
               <div class="match-pair">${flagHtml(a)} ${esc(a.label || m.source_fa)} <span style="opacity:.55">${m.directed ? "→" : "↔"}</span> ${flagHtml(b)} ${esc(b.label || m.target_fa)}</div>
               <div class="match-meta">
                 <span class="pill ${m.kind || "entangled"}">${stance}</span>
                 ${m.mode !== "direct" && !(m.events > 0) ? `<span>استنباطی</span>` : `<span>امتیاز ${relScore > 0 ? "+" : ""}${relScore}</span>`}
                 <span>تنش ${tension}</span>
                 <span>${mode}</span>
-                <span class="match-open">تایم‌لاین خبری</span>
               </div>
             </div>
-            <div class="match-meta">
+            <div class="match-score">
               <strong>${match}</strong>
               <div class="bar ${m.kind || ""}" data-color="${m.color || ""}"><i style="width:${Math.min(100, Math.max(absScore(relScore), match))}%"></i></div>
             </div>
+            <span class="match-open">تایم‌لاین خبری</span>
           </button>`;
         })
         .join("") ||
       emptyState({
         title: "با این فیلتر رابطه‌ای نیست",
-        hint: "فیلتر گراف را روی «همه» بگذار یا آستانهٔ قدرت را کم کن.",
-        actionLabel: "رفتن به گراف",
+        hint: "فیلتر نقشه را روی «همه» بگذار یا آستانهٔ قدرت را کم کن.",
+        actionLabel: "رفتن به نقشه",
         actionView: "graph",
       });
 
@@ -1316,8 +2160,10 @@
       });
 
     hideEdgeSheet();
+    hideNodeSheet();
     renderJumpStrip(data);
     renderPeopleList();
+    renderHistoryList();
     renderTimeline();
     renderMatches(data);
 
@@ -1325,7 +2171,7 @@
     else {
       el.briefHeadline.textContent = "تحلیل روزانه هنوز آماده نیست";
       el.briefNarrative.textContent =
-        "خلاصهٔ ۲۴ ساعته وقتی بریفینگ ساخته شود اینجا می‌آید. از میانبرهای پایین به گراف و خبرها برو.";
+        "خلاصهٔ ۲۴ ساعته وقتی بریفینگ ساخته شود اینجا می‌آید. از میانبرهای پایین به نقشه و خبرها برو.";
       el.briefShifts.innerHTML = "<li>موردی ثبت نشده</li>";
       el.briefLinks.innerHTML = "<li>رابطهٔ مهمی نیست</li>";
       el.briefRisk.textContent = "";

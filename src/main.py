@@ -205,7 +205,11 @@ def cmd_publish_board(_: argparse.Namespace) -> int:
 def cmd_people_avatars(args: argparse.Namespace) -> int:
     """Resolve / refresh official person portraits via free Wikimedia APIs."""
     from src.situation.people import ensure_people_schema, load_people_map
-    from src.situation.people_photos import ensure_avatar, refresh_missing_avatars
+    from src.situation.people_photos import (
+        ensure_avatar,
+        mirror_avatars_for_catalog,
+        refresh_missing_avatars,
+    )
 
     ensure_people_schema()
     if args.refresh_missing:
@@ -228,7 +232,7 @@ def cmd_people_avatars(args: argparse.Namespace) -> int:
                 fail += 1
             print(f"  [{status}] {person.get('id')}: {(url or '')[:88]}")
         print(f"done ok={ok} miss={fail}")
-    else:
+    elif not args.mirror and not args.refresh_missing:
         with_url = sum(1 for p in people if (p.get("avatar_url") or "").strip())
         print(f"people={len(people)} with_photo={with_url} without={len(people) - with_url}")
         for p in sorted(people, key=lambda x: -int(x.get("mention_count") or 0))[:20]:
@@ -237,6 +241,9 @@ def cmd_people_avatars(args: argparse.Namespace) -> int:
                 f"  [{flag}] {p.get('id')} mentions={p.get('mention_count') or 0} "
                 f"src={p.get('avatar_source')}"
             )
+    if getattr(args, "mirror", False):
+        m = mirror_avatars_for_catalog(limit=args.limit)
+        print(f"mirror ok={m['ok']} skip={m['skip']} fail={m['fail']}")
     return 0
 
 
@@ -386,6 +393,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="فقط کسانی که عکس ندارند را دوباره امتحان کن",
     )
     pav.add_argument("--limit", type=int, default=40)
+    pav.add_argument(
+        "--mirror",
+        action="store_true",
+        help="دانلود اواتارها در assets/avatars برای کش استاتیک مینی‌اپ",
+    )
     pav.set_defaults(func=cmd_people_avatars)
 
     pbf = sub.add_parser(

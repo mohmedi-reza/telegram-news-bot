@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     miniapp_public_read: bool = True  # allow reading situation without initData
     miniapp_ingest_url: str = ""  # Cloudflare Worker ingest endpoint
     miniapp_ingest_secret: str = ""
+    carto_map_key: str = ""  # Carto basemap key (client-visible in miniapp)
 
     # Single-key fields kept for backward compatibility
     groq_api_key: str = ""

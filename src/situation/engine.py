@@ -372,26 +372,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     # Persist who appeared in this window (no double-count on every API hit)
     observe_actors(dict(actor_count))
     observe_people(dict(person_count))
+    # Read-only: avatars/roles come from DB cache (filled at ingest/backfill).
+    # Never hit Wikimedia on Situation Board open / API rebuild.
     people_catalog = load_people_map()
-    try:
-        from src.situation.people_photos import ensure_avatars_for, ensure_roles_for
-
-        # First pass: only people never looked up (avatar_source IS NULL)
-        ensure_avatars_for(list(person_count.keys()), limit=10)
-        # Fill empty/generic roles from Wikipedia backgrounds
-        ensure_roles_for(list(person_count.keys()), limit=12)
-        people_catalog = load_people_map()
-        # Cheap retry: up to 3 window people stuck on generated / empty URL
-        retry_ids = [
-            pid
-            for pid in person_count
-            if not (people_catalog.get(pid) or {}).get("avatar_url")
-        ]
-        if retry_ids:
-            ensure_avatars_for(retry_ids, limit=3, force=True)
-            people_catalog = load_people_map()
-    except Exception:
-        pass
     pair_stances = aggregate_pair_stances(window_relation_rows)
     esc_window = float(days)
     if all_time:
@@ -687,6 +670,16 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     }
 
 
+def _cached_avatar_url(person_id: str, remote_url: str) -> str:
+    """Prefer locally mirrored avatar so clients never re-hit Wikimedia."""
+    try:
+        from src.situation.people_photos import public_avatar_url
+
+        return public_avatar_url(person_id, remote_url)
+    except Exception:
+        return remote_url or ""
+
+
 def _people_payload(
     person_count: dict[str, int],
     person_analysis_ids: dict[str, list[int]],
@@ -713,7 +706,7 @@ def _people_payload(
                 "country_flag": actor_meta.get("flag") or "",
                 "country_flag_code": actor_meta.get("flag_code") or "",
                 "role_fa": meta.get("role_fa") or "",
-                "avatar_url": meta.get("avatar_url") or "",
+                "avatar_url": _cached_avatar_url(pid, meta.get("avatar_url") or ""),
                 "avatar_source": meta.get("avatar_source"),
                 "source": meta.get("source") or "discovered",
                 "mentions": count,

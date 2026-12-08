@@ -19,6 +19,18 @@ from src.situation.engine import build_situation_report
 
 def main() -> int:
     settings = Settings()
+    # Mirror remote person portraits into static assets once (client never re-fetches Wikimedia)
+    try:
+        from src.situation.people_photos import mirror_avatars_for_catalog
+
+        mirrored = mirror_avatars_for_catalog(limit=100)
+        print(
+            f"avatars mirrored ok={mirrored.get('ok')} "
+            f"skip={mirrored.get('skip')} fail={mirrored.get('fail')}"
+        )
+    except Exception as exc:
+        print(f"avatars mirror skipped: {exc}")
+
     snapshots = {}
     for d in (7, 14, 30, 0):
         key = "all" if d == 0 else str(d)
@@ -49,6 +61,18 @@ def main() -> int:
             json.dumps(v, ensure_ascii=False), encoding="utf-8"
         )
 
+    # Client map key from .env (Carto basemap — visible in browser by design)
+    assets_dir = ROOT / "miniapp" / "public" / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    carto_key = (settings.carto_map_key or "").strip()
+    (assets_dir / "map-config.js").write_text(
+        "window.TRUST_CARTO_MAP_KEY = "
+        + json.dumps(carto_key, ensure_ascii=False)
+        + ";\nwindow.TRUST_MAP_CONFIG = { cartoKey: window.TRUST_CARTO_MAP_KEY };\n",
+        encoding="utf-8",
+    )
+    print(f"map-config.js carto_key={'set' if carto_key else 'empty'}")
+
     ingest = (settings.miniapp_ingest_url or settings.miniapp_url or "").rstrip("/")
     secret = settings.miniapp_ingest_secret or ""
     if ingest and secret:
@@ -74,6 +98,10 @@ def main() -> int:
                 "/assets/graph.js": {
                     "type": "application/javascript; charset=utf-8",
                     "body": (public / "assets" / "graph.js").read_text(encoding="utf-8"),
+                },
+                "/assets/map-config.js": {
+                    "type": "application/javascript; charset=utf-8",
+                    "body": (public / "assets" / "map-config.js").read_text(encoding="utf-8"),
                 },
             }
         r = httpx.post(

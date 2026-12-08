@@ -536,43 +536,91 @@ def _greedy_communities(
     return out
 
 
+def _geo_xy(lat: float, lng: float) -> dict[str, float]:
+    """Equirectangular projection → normalized 0..1 (matches world-map.svg)."""
+    x = (float(lng) + 180.0) / 360.0
+    y = (90.0 - float(lat)) / 180.0
+    return {
+        "x": max(0.02, min(0.98, x)),
+        "y": max(0.04, min(0.96, y)),
+        "lat": float(lat),
+        "lng": float(lng),
+    }
+
+
 def _seed_layout(nodes: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
-    # Prefer fixed geo seeds; unknown / new actors fan out on a ring
-    fixed = {
-        "usa": {"x": 0.10, "y": 0.18},
-        "russia": {"x": 0.38, "y": 0.10},
-        "china": {"x": 0.88, "y": 0.14},
-        "turkey": {"x": 0.28, "y": 0.32},
-        "syria": {"x": 0.36, "y": 0.48},
-        "lebanon": {"x": 0.26, "y": 0.58},
-        "israel": {"x": 0.34, "y": 0.72},
-        "iraq": {"x": 0.50, "y": 0.42},
-        "saudi": {"x": 0.56, "y": 0.78},
-        "qatar": {"x": 0.64, "y": 0.62},
-        "uae": {"x": 0.70, "y": 0.74},
-        "hormuz": {"x": 0.72, "y": 0.52},
-        "iran": {"x": 0.78, "y": 0.28},
-        "pakistan": {"x": 0.90, "y": 0.40},
-        "houthis": {"x": 0.62, "y": 0.88},
-        "ukraine": {"x": 0.48, "y": 0.22},
-        "poland": {"x": 0.42, "y": 0.28},
-        "germany": {"x": 0.32, "y": 0.20},
-        "france": {"x": 0.24, "y": 0.24},
-        "uk": {"x": 0.16, "y": 0.28},
-        "egypt": {"x": 0.44, "y": 0.66},
-        "palestine": {"x": 0.40, "y": 0.78},
-        "north_korea": {"x": 0.92, "y": 0.26},
-        "spain": {"x": 0.20, "y": 0.40},
+    """
+    Place actors at capital / theater lat/lng (plus normalized x/y for legacy).
+    Client Leaflet map pins markers with these coordinates.
+    """
+    # Geographic anchors — prefer country visual centers (inside borders), not
+    # coastal capitals that hug the edge of large states on a world basemap.
+    geo: dict[str, tuple[float, float]] = {
+        "usa": (39.5, -98.0),
+        "uk": (54.0, -2.5),
+        "france": (46.6, 2.5),
+        "germany": (51.2, 10.4),
+        "spain": (40.2, -3.7),
+        "russia": (61.5, 90.0),
+        "ukraine": (49.0, 31.5),
+        "poland": (52.1, 19.4),
+        "belarus": (53.7, 28.0),
+        "turkey": (39.0, 35.2),
+        "syria": (35.0, 38.5),
+        "lebanon": (33.9, 35.8),
+        "israel": (31.5, 35.0),
+        "palestine": (31.9, 35.2),
+        "jordan": (31.2, 36.5),
+        "iraq": (33.2, 43.7),
+        "iran": (32.5, 53.5),
+        "saudi": (23.9, 44.5),
+        "qatar": (25.3, 51.2),
+        "uae": (23.8, 54.3),
+        "kuwait": (29.3, 47.5),
+        "bahrain": (26.0, 50.5),
+        "oman": (21.5, 57.0),
+        "yemen": (15.5, 47.5),
+        "houthis": (15.35, 44.2),
+        # Strait of Hormuz narrows (water between Iran & Musandam)
+        "hormuz": (26.5667, 56.25),
+        "egypt": (26.8, 30.8),
+        "sudan": (15.5, 30.0),
+        "libya": (27.0, 17.0),
+        "pakistan": (30.0, 69.0),
+        "india": (22.0, 79.0),
+        "afghanistan": (33.9, 66.0),
+        "china": (35.9, 103.8),
+        "japan": (36.5, 138.0),
+        "north_korea": (40.0, 127.0),
+        "south_korea": (36.4, 128.0),
+        "azerbaijan": (40.3, 47.7),
+        "armenia": (40.2, 44.9),
+        "hamas": (31.5, 34.47),
+        "hezbollah": (33.85, 35.55),
+        "nato": (50.8503, 4.3517),  # Brussels HQ
+        "eu": (50.1, 9.2),  # Central Europe between FR/DE
     }
     layout: dict[str, dict[str, float]] = {}
-    unknown = [n for n in nodes if n["id"] not in fixed]
-    for i, n in enumerate(unknown):
-        ang = (i / max(1, len(unknown))) * 6.2832
-        layout[n["id"]] = {
-            "x": 0.5 + 0.32 * math.cos(ang),
-            "y": 0.5 + 0.30 * math.sin(ang),
-        }
+    unknown = [n for n in nodes if n["id"] not in geo]
     for n in nodes:
-        if n["id"] in fixed:
-            layout[n["id"]] = fixed[n["id"]]
+        if n["id"] in geo:
+            lat, lng = geo[n["id"]]
+            layout[n["id"]] = _geo_xy(lat, lng)
+    # Unknown actors: slight jitter near region centroids so the map stays readable
+    region_anchor = {
+        "gulf": (26.0, 50.0),
+        "levant": (33.5, 36.0),
+        "europe": (50.0, 10.0),
+        "west": (38.0, -90.0),
+        "east": (35.0, 120.0),
+        "south": (28.0, 70.0),
+        "other": (20.0, 0.0),
+    }
+    for i, n in enumerate(unknown):
+        region = str(n.get("region") or n.get("group") or "other")
+        lat0, lng0 = region_anchor.get(region, region_anchor["other"])
+        ang = (i / max(1, len(unknown))) * 6.2832
+        lat = lat0 + 6.0 * math.sin(ang)
+        lng = lng0 + 8.0 * math.cos(ang)
+        layout[n["id"]] = _geo_xy(lat, lng)
     return layout
