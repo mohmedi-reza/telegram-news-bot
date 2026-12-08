@@ -9,7 +9,27 @@
     } catch (_) {}
   }
 
-  let days = 7;
+  const WINDOW_STORE_KEY = "trustnews.windowDays.v1";
+  const WINDOW_VALUES = new Set(["7", "14", "30", "all"]);
+
+  function readStoredWindow() {
+    try {
+      const raw = String(localStorage.getItem(WINDOW_STORE_KEY) || "").trim();
+      if (WINDOW_VALUES.has(raw)) return raw;
+    } catch (_) {}
+    return "7";
+  }
+
+  function saveStoredWindow(value) {
+    try {
+      localStorage.setItem(WINDOW_STORE_KEY, String(value));
+    } catch (_) {}
+  }
+
+  /** @type {"7"|"14"|"30"|"all"} */
+  let windowKey = readStoredWindow();
+  /** API / file key: 0 = تمام مدت */
+  let days = windowKey === "all" ? 0 : Number(windowKey) || 7;
   let rawData = null;
   /** Actors toggled OFF in the legend — default is visible. */
   const actorOff = new Set();
@@ -19,6 +39,8 @@
   let minStrength = 0;
   /** @type {null | {a:string,b:string,aFa:string,bFa:string,kind:string,stance:string,analysisIds:number[],news:any[]}} */
   let timelinePairFilter = null;
+  /** @type {null | {personId:string,nameFa:string,analysisIds:number[]}} */
+  let timelinePersonFilter = null;
   let selectedEdge = null;
   const actorSortables = [];
   const ACTOR_STORE_KEY = "trustnews.actorLayout.v1";
@@ -104,6 +126,8 @@
     timelineFilterBar: document.getElementById("timelineFilterBar"),
     timelineFilterLabel: document.getElementById("timelineFilterLabel"),
     timelineFilterCount: document.getElementById("timelineFilterCount"),
+    peopleList: document.getElementById("peopleList"),
+    peopleChip: document.getElementById("peopleChip"),
     edgeSheet: document.getElementById("edgeSheet"),
     edgeSheetPair: document.getElementById("edgeSheetPair"),
     edgeSheetKind: document.getElementById("edgeSheetKind"),
@@ -123,6 +147,13 @@
     strengthClear: document.getElementById("strengthClear"),
     activeFilters: document.getElementById("activeFilters"),
     dock: document.getElementById("dock"),
+    jumpStrip: document.getElementById("jumpStrip"),
+    jumpGraphMeta: document.getElementById("jumpGraphMeta"),
+    jumpRelMeta: document.getElementById("jumpRelMeta"),
+    jumpTlMeta: document.getElementById("jumpTlMeta"),
+    jumpPeopleMeta: document.getElementById("jumpPeopleMeta"),
+    timelineSub: document.getElementById("timelineSub"),
+    graphTip: document.querySelector(".graph-tip"),
     methodSheet: document.getElementById("methodSheet"),
     methodSheetBody: document.getElementById("methodSheetBody"),
     methodSheetTitle: document.getElementById("methodSheetTitle"),
@@ -132,6 +163,17 @@
     methodSheetBackdrop: document.getElementById("methodSheetBackdrop"),
     methodOpen: document.getElementById("methodOpen"),
   };
+
+  function emptyState({ title, hint, actionLabel, actionView }) {
+    const action = actionLabel && actionView
+      ? `<button type="button" class="empty-action" data-jump="${escAttr(actionView)}">${esc(actionLabel)}</button>`
+      : "";
+    return `<div class="empty-state">
+      <strong>${esc(title)}</strong>
+      ${hint ? `<p>${esc(hint)}</p>` : ""}
+      ${action}
+    </div>`;
+  }
 
   function setView(name) {
     const views = document.querySelectorAll(".view");
@@ -149,7 +191,6 @@
       requestAnimationFrame(() => {
         try {
           graph.resize();
-          // Second pass after CSS layout settles (was 0×0 while hidden).
           setTimeout(() => {
             try {
               graph.resize();
@@ -158,7 +199,15 @@
         } catch (_) {}
       });
     }
+    if (name === "timeline") renderTimeline();
+    if (name === "people") renderPeopleList();
+    if (name === "relations" && rawData) renderMatches(rawData);
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function jumpTo(view) {
+    if (!view) return;
+    setView(view);
   }
 
   if (el.dock) {
@@ -166,9 +215,22 @@
       const btn = e.target.closest(".dock-item[data-view]");
       if (!btn) return;
       setView(btn.dataset.view);
-      if (btn.dataset.view === "timeline") renderTimeline();
     });
   }
+
+  if (el.jumpStrip) {
+    el.jumpStrip.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-jump]");
+      if (!btn) return;
+      jumpTo(btn.dataset.jump);
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest(".empty-action[data-jump]");
+    if (!btn) return;
+    jumpTo(btn.dataset.jump);
+  });
 
   function hideMethodSheet() {
     if (!el.methodSheet) return;
@@ -275,6 +337,7 @@
   function hideEdgeSheet() {
     selectedEdge = null;
     if (el.edgeSheet) el.edgeSheet.hidden = true;
+    if (el.graphTip) el.graphTip.hidden = false;
   }
 
   function showEdgeSheet(edge) {
@@ -283,6 +346,7 @@
       hideEdgeSheet();
       return;
     }
+    if (el.graphTip) el.graphTip.hidden = true;
     const aFa = edge.source_fa || edge.source || "—";
     const bFa = edge.target_fa || edge.target || "—";
     const k = edge.kind || "entangled";
@@ -346,7 +410,124 @@
   if (el.timelineClear) {
     el.timelineClear.addEventListener("click", () => {
       timelinePairFilter = null;
+      timelinePersonFilter = null;
       renderTimeline();
+    });
+  }
+
+  if (el.timeline) {
+    el.timeline.addEventListener("click", (e) => {
+      const source = e.target.closest("a.tl-source");
+      if (source) e.stopPropagation();
+    });
+    el.timeline.addEventListener("toggle", (e) => {
+      const opened = e.target;
+      if (!(opened instanceof HTMLDetailsElement) || !opened.open) return;
+      if (!opened.classList.contains("timeline-item")) return;
+      for (const other of el.timeline.querySelectorAll("details.timeline-item[open]")) {
+        if (other !== opened) other.open = false;
+      }
+    }, true);
+  }
+
+  function personInitial(name) {
+    const s = String(name || "").trim();
+    if (!s) return "?";
+    return s[0];
+  }
+
+  function personAvatarHtml(p) {
+    const name = p.name_fa || p.name_en || "?";
+    const url = (p.avatar_url || "").trim();
+    const flag = p.country_flag || "";
+    const initial = `<span class="person-initial">${esc(personInitial(name))}</span>`;
+    const flagHtml = flag ? `<span class="person-flag">${esc(flag)}</span>` : "";
+    if (url) {
+      return `<span class="person-avatar has-photo" aria-hidden="true">${initial}<img src="${escAttr(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()" />${flagHtml}</span>`;
+    }
+    return `<span class="person-avatar is-generated" aria-hidden="true">${initial}${flagHtml}</span>`;
+  }
+
+  function openPersonTimeline(person) {
+    if (!person) return;
+    const analysisIds = Array.isArray(person.analysis_ids)
+      ? person.analysis_ids.map(Number).filter(Number.isFinite)
+      : [];
+    timelinePairFilter = null;
+    timelinePersonFilter = {
+      personId: person.id,
+      nameFa: person.name_fa || person.name_en || person.id,
+      analysisIds: [...new Set(analysisIds)],
+    };
+    setView("timeline");
+    renderTimeline();
+  }
+
+  function collectPersonNews(filter) {
+    if (!rawData || !filter) return [];
+    const byId = new Map();
+    const remember = (item) => {
+      if (!item) return;
+      const key =
+        item.analysis_id != null
+          ? `id:${item.analysis_id}`
+          : `t:${item.ts || ""}:${item.title || ""}`;
+      if (!byId.has(key)) byId.set(key, item);
+    };
+    const idSet = new Set(filter.analysisIds || []);
+    const pools = [...(rawData.feed || []), ...(rawData.timeline || [])];
+    for (const item of pools) {
+      const id = item.analysis_id != null ? Number(item.analysis_id) : NaN;
+      const people = item.people || [];
+      if (idSet.size && idSet.has(id)) {
+        remember(item);
+        continue;
+      }
+      if (people.includes(filter.personId)) remember(item);
+    }
+    const list = [...byId.values()];
+    list.sort((x, y) => String(x.ts || "").localeCompare(String(y.ts || "")));
+    return list;
+  }
+
+  function renderPeopleList() {
+    if (!el.peopleList) return;
+    const people = [...(rawData?.people || [])].sort(
+      (a, b) => (b.mentions || 0) - (a.mentions || 0)
+    );
+    if (el.peopleChip) el.peopleChip.textContent = String(people.length);
+    if (!people.length) {
+      el.peopleList.innerHTML = emptyState({
+        title: "شخصی در این بازه نیست",
+        hint: "با ورود خبرهای جدید، چهره‌های مرتبط اینجا ظاهر می‌شوند.",
+        actionLabel: "رفتن به تایم‌لاین خبری",
+        actionView: "timeline",
+      });
+      return;
+    }
+    el.peopleList.innerHTML = people
+      .map((p) => {
+        const role = p.role_fa ? `<span class="person-role">${esc(p.role_fa)}</span>` : "";
+        const country = [p.country_flag, p.country_fa].filter(Boolean).join(" ");
+        return `
+        <button type="button" class="person-row" data-person-id="${escAttr(p.id)}">
+          ${personAvatarHtml(p)}
+          <span class="person-meta">
+            <strong class="person-name">${esc(p.name_fa || p.name_en || p.id)}</strong>
+            <span class="person-sub">${esc(country || "—")}${role ? " · " + role : ""}</span>
+          </span>
+          <span class="person-count">${p.mentions || 0} خبر</span>
+        </button>`;
+      })
+      .join("");
+  }
+
+  if (el.peopleList) {
+    el.peopleList.addEventListener("click", (e) => {
+      const row = e.target.closest(".person-row[data-person-id]");
+      if (!row || !rawData?.people) return;
+      const person = (rawData.people || []).find((p) => p.id === row.dataset.personId);
+      if (person) openPersonTimeline(person);
     });
   }
 
@@ -373,6 +554,7 @@
         );
       }
     }
+    timelinePersonFilter = null;
     timelinePairFilter = {
       a,
       b,
@@ -416,9 +598,11 @@
         byId.set(key, item);
         return;
       }
-      // Prefer richer record (url / band / longer title)
+      // Prefer richer record (url / text / image / band)
       const score = (x) =>
         (x.telegram_url ? 4 : 0) +
+        (x.text ? 4 : 0) +
+        (x.image_url ? 3 : 0) +
         (x.band ? 2 : 0) +
         (String(x.title || "").length > 40 ? 1 : 0);
       if (score(item) > score(prev)) byId.set(key, { ...prev, ...item });
@@ -477,17 +661,32 @@
 
   function renderTimeline() {
     if (!el.timeline) return;
-    const filter = timelinePairFilter;
+    const pairFilter = timelinePairFilter;
+    const personFilter = timelinePersonFilter;
+    const filter = pairFilter || personFilter;
     let items;
-    if (filter) {
-      items = collectPairNews(filter);
+    if (personFilter) {
+      items = collectPersonNews(personFilter);
       if (el.timelineTitle) {
-        el.timelineTitle.textContent = `تایم‌لاین · ${filter.aFa} ↔ ${filter.bFa}`;
+        el.timelineTitle.textContent = `تایم‌لاین · ${personFilter.nameFa}`;
       }
       if (el.timelineClear) el.timelineClear.hidden = false;
       if (el.timelineFilterBar) el.timelineFilterBar.hidden = false;
       if (el.timelineFilterLabel) {
-        const kindLabel = kindFa[filter.kind] || stanceFa[filter.stance] || "رابطه";
+        el.timelineFilterLabel.textContent = `خبرهای مرتبط با «${personFilter.nameFa}» — از قدیم به جدید`;
+      }
+      if (el.timelineFilterCount) {
+        el.timelineFilterCount.textContent = `${items.length} خبر`;
+      }
+    } else if (pairFilter) {
+      items = collectPairNews(pairFilter);
+      if (el.timelineTitle) {
+        el.timelineTitle.textContent = `تایم‌لاین · ${pairFilter.aFa} ↔ ${pairFilter.bFa}`;
+      }
+      if (el.timelineClear) el.timelineClear.hidden = false;
+      if (el.timelineFilterBar) el.timelineFilterBar.hidden = false;
+      if (el.timelineFilterLabel) {
+        const kindLabel = kindFa[pairFilter.kind] || stanceFa[pairFilter.stance] || "رابطه";
         el.timelineFilterLabel.textContent = `خبرهایی که وضعیت «${kindLabel}» را شکل دادند — از قدیم به جدید`;
       }
       if (el.timelineFilterCount) {
@@ -502,31 +701,108 @@
       if (el.timelineFilterBar) el.timelineFilterBar.hidden = true;
     }
 
+    if (el.timelineSub) {
+      if (personFilter) {
+        el.timelineSub.textContent = "فیلتر شخص فعال است — پاک کردن فیلتر همهٔ خبرها را برمی‌گرداند";
+      } else if (pairFilter) {
+        el.timelineSub.textContent = "فیلتر رابطه فعال است — از قدیم به جدید مرتب شده";
+      } else {
+        el.timelineSub.textContent =
+          "خبرهای بازه را باز کن؛ از رابطه یا شخص هم می‌توانی فیلتر کنی";
+      }
+    }
+
+    const emptyHtml = personFilter
+      ? emptyState({
+          title: "خبری برای این شخص نیست",
+          hint: "در این بازه خبر مرتبطی پیدا نشد.",
+          actionLabel: "دیدن همهٔ اشخاص",
+          actionView: "people",
+        })
+      : pairFilter
+        ? emptyState({
+            title: "خبری برای این رابطه نیست",
+            hint: "می‌توانی از گراف رابطهٔ دیگری انتخاب کنی.",
+            actionLabel: "بازگشت به گراف",
+            actionView: "graph",
+          })
+        : emptyState({
+            title: "تایم‌لاینی نیست",
+            hint: "با ورود خبرهای جدید این بخش پر می‌شود.",
+            actionLabel: "دیدن وضعیت",
+            actionView: "status",
+          });
+
     el.timeline.innerHTML =
       items
         .map((t, idx) => {
           const when = t.ts ? new Date(t.ts).toLocaleString("fa-IR") : "";
           const link = t.telegram_url
-            ? `<a href="${escAttr(t.telegram_url)}" target="_blank" rel="noopener">منبع</a>`
+            ? `<a class="tl-source" href="${escAttr(t.telegram_url)}" target="_blank" rel="noopener">منبع</a>`
             : "";
           const step = filter
             ? `<span class="tl-step">${idx + 1}</span>`
             : "";
+          const fullText = timelineFullText(t);
+          const thumb = t.image_url
+            ? `<img class="tl-thumb" src="${escAttr(t.image_url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'tl-thumb tl-thumb-empty',ariaHidden:'true'}))" />`
+            : `<span class="tl-thumb tl-thumb-empty" aria-hidden="true"></span>`;
           return `
-        <div class="item timeline-item${filter ? " is-pair" : ""}">
-          ${step}
-          <div class="timeline-body">
-            <h3>${esc(t.title || "بدون عنوان")}</h3>
-            <div class="sub">
-              <span>${when}</span>
-              ${t.band ? `<span class="pill ${t.band}">${bandFa[t.band] || ""}</span>` : ""}
-              ${link}
+        <details class="item timeline-item${filter ? " is-pair" : ""}">
+          <summary class="tl-summary">
+            <div class="tl-summary-inner">
+              <div class="tl-lead">
+                ${step}
+                <span class="tl-thumb-wrap">${thumb}</span>
+              </div>
+              <div class="timeline-body">
+                <h3>${esc(t.title || "بدون عنوان")}</h3>
+                <div class="sub">
+                  <span>${when}</span>
+                  ${t.band ? `<span class="pill ${t.band}">${bandFa[t.band] || ""}</span>` : ""}
+                  ${link}
+                </div>
+              </div>
+              <span class="tl-chevron" aria-hidden="true"></span>
             </div>
+          </summary>
+          <div class="tl-full">
+            <p>${esc(fullText).replace(/\n+/g, "<br/>")}</p>
           </div>
-        </div>`;
+        </details>`;
         })
-        .join("") ||
-      `<div class="item">${filter ? "خبری برای این رابطه در این بازه پیدا نشد" : "تایم‌لاینی نیست"}</div>`;
+        .join("") || emptyHtml;
+  }
+
+  function renderJumpStrip(data) {
+    const g = data?.graph || {};
+    const edges = (g.edges || []).filter((e) => (e.mode || "direct") === "direct");
+    const nodes = (g.nodes || []).filter((n) => (n.mentions || 0) > 0);
+    const tl = (data?.timeline || []).length;
+    const people = (data?.people || []).length;
+    if (el.jumpGraphMeta) {
+      el.jumpGraphMeta.textContent = `${nodes.length} کشور · ${edges.length} رابطه`;
+    }
+    if (el.jumpRelMeta) {
+      el.jumpRelMeta.textContent = edges.length
+        ? `${Math.min(12, edges.length)} رابطهٔ برتر`
+        : "هنوز رابطه‌ای نیست";
+    }
+    if (el.jumpTlMeta) {
+      el.jumpTlMeta.textContent = tl ? `${tl} خبر در تایم‌لاین` : "خبری نیست";
+    }
+    if (el.jumpPeopleMeta) {
+      el.jumpPeopleMeta.textContent = people ? `${people} نفر` : "شخصی نیست";
+    }
+  }
+
+  function timelineFullText(t) {
+    const text = String(t.text || "").trim();
+    const summary = String(t.summary_fa || t.title || "").trim();
+    const context = String(t.context_fa || "").trim();
+    if (text) return text;
+    if (summary && context && context !== summary) return `${summary}\n\n${context}`;
+    return summary || context || "متن خبر در دسترس نیست.";
   }
 
   // Short plain labels: everyone should get these at a glance
@@ -559,9 +835,13 @@
   }
 
   if (el.windows) {
-    el.windows.value = String(days);
+    el.windows.value = windowKey;
     el.windows.addEventListener("change", () => {
-      days = Number(el.windows.value) || 7;
+      const next = String(el.windows.value || "7");
+      windowKey = WINDOW_VALUES.has(next) ? next : "7";
+      days = windowKey === "all" ? 0 : Number(windowKey) || 7;
+      saveStoredWindow(windowKey);
+      el.windows.value = windowKey;
       load();
     });
   }
@@ -657,10 +937,12 @@
   }
 
   async function fetchSituation() {
+    const fileKey = windowKey === "all" ? "all" : String(days);
     const tries = [
       `/api/situation?days=${days}&dev=1`,
       `/api/situation?days=${days}`,
-      `./data/situation-${days}.json`,
+      `./data/situation-${fileKey}.json`,
+      `./data/situation-30.json`,
       `./data/situation-7.json`,
     ];
     let lastErr;
@@ -697,6 +979,7 @@
   async function load() {
     try {
       timelinePairFilter = null;
+      timelinePersonFilter = null;
       hideEdgeSheet();
       rawData = await fetchSituation();
       if (!rawData.briefing) {
@@ -921,7 +1204,13 @@
             </div>
           </button>`;
         })
-        .join("") || `<div class="item">با این فیلتر رابطه‌ای نیست</div>`;
+        .join("") ||
+      emptyState({
+        title: "با این فیلتر رابطه‌ای نیست",
+        hint: "فیلتر گراف را روی «همه» بگذار یا آستانهٔ قدرت را کم کن.",
+        actionLabel: "رفتن به گراف",
+        actionView: "graph",
+      });
 
     el.matches.onclick = (ev) => {
       const row = ev.target.closest("[data-edge-idx]");
@@ -969,20 +1258,28 @@
           (idxConf != null ? ` · اطمینان شاخص ${idxConf}٪` : "")
       );
     }
-    if (cov.partial && cov.coverage_days != null) {
+    if (cov.partial && cov.coverage_days != null && windowKey !== "all") {
       bits.push(
         `پوشش واقعی ~${Math.round(Number(cov.coverage_days))} روز از ${cov.requested_days || days}`
       );
+    } else if (windowKey === "all" && cov.coverage_days != null) {
+      bits.push(`پوشش کل داده ~${Math.round(Number(cov.coverage_days))} روز`);
     }
     el.disclaimer.textContent = bits.filter(Boolean).join(" · ");
 
     // Mark short-history options in the window dropdown
     if (el.windows) {
       for (const opt of el.windows.options) {
+        if (opt.value === "all") {
+          opt.classList.remove("partial");
+          opt.title = "";
+          continue;
+        }
         const need = Number(opt.value);
         const short =
           cov.coverage_days != null && Number(cov.coverage_days) + 0.5 < need;
-        opt.classList.toggle("partial", short && need !== days);
+        const selectedNeed = windowKey === "all" ? 0 : days;
+        opt.classList.toggle("partial", short && need !== selectedNeed);
         opt.title = short
           ? `داده فقط حدود ${Math.round(Number(cov.coverage_days))} روز است`
           : "";
@@ -1012,12 +1309,28 @@
         </div>
       </div>`
       )
-      .join("") || `<div class="item">—</div>`;
+      .join("") ||
+      emptyState({
+        title: "محرک فعالی نیست",
+        hint: "وقتی تنش موضوعی در اخبار بالا برود اینجا دیده می‌شود.",
+      });
 
     hideEdgeSheet();
+    renderJumpStrip(data);
+    renderPeopleList();
     renderTimeline();
+    renderMatches(data);
 
     if (data.briefing) renderBriefing(data.briefing);
+    else {
+      el.briefHeadline.textContent = "تحلیل روزانه هنوز آماده نیست";
+      el.briefNarrative.textContent =
+        "خلاصهٔ ۲۴ ساعته وقتی بریفینگ ساخته شود اینجا می‌آید. از میانبرهای پایین به گراف و خبرها برو.";
+      el.briefShifts.innerHTML = "<li>موردی ثبت نشده</li>";
+      el.briefLinks.innerHTML = "<li>رابطهٔ مهمی نیست</li>";
+      el.briefRisk.textContent = "";
+      if (el.briefChip) el.briefChip.textContent = "—";
+    }
   }
 
   function renderBriefing(b) {

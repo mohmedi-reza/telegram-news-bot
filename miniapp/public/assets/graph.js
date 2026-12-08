@@ -132,6 +132,15 @@
           },
         },
         {
+          selector: "node.orphan",
+          style: {
+            opacity: 0.72,
+            "border-style": "dashed",
+            "border-width": 2,
+            "border-color": "#aeaeb2",
+          },
+        },
+        {
           selector: "edge",
           style: {
             width: "data(width)",
@@ -317,10 +326,13 @@
         linked.add(e.target);
       }
 
+      // Keep mentioned orphans visible even when kind/strength filters hide
+      // their (missing) edges — otherwise countries like Iraq disappear from
+      // the board just because they only have solo news in the window.
       this.nodes = this.allNodes.filter((n) => {
         if (actorSet && actorSet.size > 0 && !actorSet.has(n.id)) return false;
-        if (kindActive || strengthActive) return linked.has(n.id);
-        return linked.has(n.id) || (n.mentions || 0) > 0;
+        if (linked.has(n.id)) return true;
+        return (n.mentions || 0) > 0;
       });
 
       this._syncCytoscape(Boolean(opts.relayout));
@@ -334,6 +346,11 @@
     _syncCytoscape(relayout) {
       const cy = this.cy;
       const nodeIds = new Set(this.nodes.map((n) => n.id));
+      const linked = new Set();
+      for (const e of this.edges) {
+        linked.add(e.source);
+        linked.add(e.target);
+      }
       const edgeKey = (e) => `${e.source}|${e.target}|${kindOf(e)}`;
       const prevPos = {};
       cy.nodes().forEach((n) => {
@@ -344,6 +361,7 @@
       for (const n of this.nodes) {
         const size = 28 + Math.min(16, (n.activation || n.heat || 0) / 8);
         const flag = flagUrl(n.flag_code);
+        const orphan = !linked.has(n.id);
         const item = {
           group: "nodes",
           data: {
@@ -354,7 +372,9 @@
             region: n.region || n.group || "other",
             mentions: n.mentions || 0,
             heat: n.heat || 0,
+            orphan,
           },
+          classes: orphan ? "orphan" : undefined,
         };
         if (prevPos[n.id]) item.position = prevPos[n.id];
         elements.push(item);

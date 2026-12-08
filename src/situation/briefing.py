@@ -175,7 +175,12 @@ def generate_daily_briefing(
     )
 
     now = _utcnow()
-    period_start = (now - timedelta(days=1)).isoformat()
+    try:
+        from src.situation.window import window_start_utc
+
+        period_start = window_start_utc(max(int(days), 1), now=now).isoformat()
+    except Exception:
+        period_start = (now - timedelta(days=1)).isoformat()
     period_end = now.isoformat()
     created = now.replace(microsecond=0).isoformat()
 

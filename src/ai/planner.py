@@ -19,11 +19,19 @@ Always produce English search queries even if the source text is Persian/Arabic/
 """
 
 
+class PersonPlan(BaseModel):
+    name_fa: str = ""
+    name_en: str = ""
+    country: str = ""
+    role_fa: str = ""
+
+
 class ClaimPlan(BaseModel):
     core_claim_fa: str = ""
     core_claim_en: str = ""
     claim_atoms: list[str] = Field(default_factory=list)
     entities: list[str] = Field(default_factory=list)
+    people: list[PersonPlan] = Field(default_factory=list)
     queries: list[str] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
 
@@ -64,6 +72,52 @@ def _as_str_list(value: Any, *, limit: int) -> list[str]:
     return out
 
 
+_ORG_BLOCK = re.compile(
+    r"^(nato|eu|hamas|hezbollah|irgc|idf|un|who|imf|world bank|"
+    r"ناتو|اتحادیه اروپا|حماس|حزب.?الله|سپاه|ارتش|پنتاگون)$",
+    re.I,
+)
+
+
+def _as_people_list(value: Any, *, limit: int = 8) -> list[PersonPlan]:
+    if not value or not isinstance(value, list):
+        return []
+    out: list[PersonPlan] = []
+    seen: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            name = item.strip()
+            if not name or _ORG_BLOCK.match(name):
+                continue
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(PersonPlan(name_fa=name, name_en=name if name.isascii() else ""))
+        elif isinstance(item, dict):
+            name_fa = str(item.get("name_fa") or "").strip()
+            name_en = str(item.get("name_en") or "").strip()
+            if not name_fa and not name_en:
+                continue
+            label = (name_en or name_fa).lower()
+            if _ORG_BLOCK.match(name_fa) or _ORG_BLOCK.match(name_en):
+                continue
+            if label in seen:
+                continue
+            seen.add(label)
+            out.append(
+                PersonPlan(
+                    name_fa=name_fa or name_en,
+                    name_en=name_en,
+                    country=str(item.get("country") or "").strip(),
+                    role_fa=str(item.get("role_fa") or item.get("role") or "").strip(),
+                )
+            )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _heuristic_plan(text: str) -> ClaimPlan:
     cleaned = _clean_source_text(text, limit=500)
     queries = build_search_queries(text)
@@ -97,7 +151,15 @@ Extract a fact-check search plan as JSON:
   "core_claim_fa": "1 Persian sentence: main claim",
   "core_claim_en": "1 English sentence: same claim",
   "claim_atoms": ["atomic checkable facts, max 5, short"],
-  "entities": ["people/orgs/places, original + English forms"],
+  "entities": ["orgs/places (NOT people), original + English forms"],
+  "people": [
+    {{
+      "name_fa": "Persian person name if present",
+      "name_en": "English / Latin form of the same person",
+      "country": "actor slug e.g. usa|iran|israel|russia|ukraine",
+      "role_fa": "short role e.g. رئیس‌جمهور"
+    }}
+  ],
   "languages": ["en","fa","ar","he","... only useful ones"],
   "queries": [
     "3-8 SHORT web search queries",
@@ -106,7 +168,13 @@ Extract a fact-check search plan as JSON:
     "do NOT paste the whole Persian paragraph as a query"
   ]
 }}
-Keep every string short. Prefer names + event + place + date cues.
+people rules (strict):
+- ONLY real individual humans whose personal name appears VERBATIM in the source text.
+- NEVER invent a name for an unnamed office (e.g. if text says «نخست‌وزیر عراق» with no person name, omit people).
+- Copy the name spelling from the source (do not "correct" OCR into a different person).
+- role_fa = concrete office/title from the text when present (وزیر دفاع، سخنگوی دولت، …).
+- Skip countries, armies, parties, orgs, and anonymous groups (مقامات، تحلیلگران).
+- Max 6 people. Keep every string short.
 """
 
     try:
@@ -137,6 +205,7 @@ Keep every string short. Prefer names + event + place + date cues.
             core_claim_en=core_en or cleaned[:220],
             claim_atoms=_as_str_list(data.get("claim_atoms"), limit=5),
             entities=_as_str_list(data.get("entities"), limit=10),
+            people=_as_people_list(data.get("people"), limit=6),
             queries=queries[:8],
             languages=_as_str_list(data.get("languages"), limit=6) or ["en", "fa"],
         )

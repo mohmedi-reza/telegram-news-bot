@@ -29,6 +29,17 @@ def analyze_post(
     verdict, checker_model = analyzer.analyze(post, evidence, plan=plan)
     # Always publish every completed fact-check (verified or not).
     # Label/score/reasons stay in the normal post body — nothing is skipped.
+    from src.models import PersonMention
+
+    people = [
+        PersonMention(
+            name_fa=p.name_fa,
+            name_en=p.name_en,
+            country=p.country,
+            role_fa=p.role_fa,
+        )
+        for p in (plan.people or [])
+    ]
     return AnalysisResult(
         post=post,
         evidence=evidence,
@@ -38,6 +49,7 @@ def analyze_post(
         search_queries=queries,
         core_claim_en=plan.core_claim_en,
         claim_atoms=plan.claim_atoms,
+        people=people,
     )
 
 

@@ -16,6 +16,15 @@ from src.situation.actors import (
     match_actors,
     observe_actors,
 )
+from src.situation.people import (
+    ensure_people_schema,
+    link_analysis_people,
+    linked_people_for_analyses,
+    load_people_map,
+    match_people,
+    observe_people,
+    people_public_schema,
+)
 from src.situation.relations import (
     aggregate_pair_stances,
     ensure_relation_schema,
@@ -30,6 +39,15 @@ from src.situation.tension import (
     score_item_tension,
     signal_trust,
 )
+from src.situation.window import (
+    coverage_stats,
+    in_window as _ts_in_window,
+    is_all_time,
+    load_since_utc,
+    parse_ts,
+    utcnow,
+    window_start_utc,
+)
 
 # Lazy back-compat for modules that still import ACTORS
 def __getattr__(name: str):
@@ -39,19 +57,11 @@ def __getattr__(name: str):
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return utcnow()
 
 
 def _parse_ts(raw: str | None) -> datetime | None:
-    if not raw:
-        return None
-    try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt
-    except Exception:
-        return None
+    return parse_ts(raw)
 
 
 def _blob(row: dict[str, Any]) -> str:
@@ -118,12 +128,51 @@ def _item_tension(row: dict[str, Any], actors: list[str], text: str | None = Non
         confidence=row.get("confidence"),
     )
 
-def _load_rows(*, days: int = 30) -> list[dict[str, Any]]:
+def _score_actors_for_relations(
+    claim_actors: list[str],
+    blob_actors: list[str],
+    claim_text: str,
+) -> list[str]:
+    """
+    Prefer claim/summary actors for bilateral scores.
+
+    Gap fix: when the claim is single-actor (or empty) but the same claim text
+    still names another country, keep claim actors and only add blob actors
+    that also literally match inside the claim text.
+    Never pull evidence-only names that are absent from the claim.
+    """
+    from src.situation.actors import _alias_in_text
+    from src.situation.relations import THEATER_ACTORS
+
+    claim = [a for a in claim_actors if a and a not in THEATER_ACTORS]
+    if len(claim) >= 2:
+        return claim
+    if not claim and blob_actors:
+        return [a for a in blob_actors if a not in THEATER_ACTORS]
+
+    t = (claim_text or "").lower()
+    if not t:
+        return claim
+    out = list(claim)
+    seen = set(out)
+    catalog = load_actors_map()
+    for aid in blob_actors:
+        if aid in seen or aid in THEATER_ACTORS:
+            continue
+        meta = catalog.get(aid) or {}
+        aliases = meta.get("aliases") or meta.get("keywords") or []
+        if any(_alias_in_text(t, str(al)) for al in aliases if al):
+            out.append(aid)
+            seen.add(aid)
+    return out
+
+
+def _load_rows(*, days: int = 30, now: datetime | None = None) -> list[dict[str, Any]]:
     db = get_db()
-    since = (_utcnow() - timedelta(days=days)).isoformat()
-    with db.connect() as conn:
-        rows = conn.execute(
-            """
+    all_time = is_all_time(days)
+    # Inclusive calendar lower bound (+1 day buffer already folded into helper)
+    since = None if all_time else load_since_utc(days, buffer_days=0, now=now).isoformat()
+    sql = """
             SELECT
               a.id AS analysis_id,
               a.label, a.confidence, a.score,
@@ -134,11 +183,17 @@ def _load_rows(*, days: int = 30) -> list[dict[str, Any]]:
               p.url AS post_url, p.text, p.source_handle, p.image_url
             FROM analyses a
             JOIN posts p ON p.id = a.post_id
-            WHERE a.created_at >= ?
+            {where}
             ORDER BY a.created_at DESC
-            """,
-            (since,),
-        ).fetchall()
+            """
+    with db.connect() as conn:
+        if all_time:
+            rows = conn.execute(sql.format(where="")).fetchall()
+        else:
+            rows = conn.execute(
+                sql.format(where="WHERE a.created_at >= ?"),
+                (since,),
+            ).fetchall()
         # If window is empty (new install), fall back to latest N
         if not rows:
             rows = conn.execute(
@@ -190,20 +245,27 @@ def _pick_timeline(items: list[dict[str, Any]], *, limit: int = 25) -> list[dict
 def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     ensure_actor_schema()
     ensure_relation_schema()
+    ensure_people_schema()
     actors_catalog = load_actors_map()
-    days = max(1, int(days))
-    # Load a small buffer beyond the window for TZ/boundary safety, then filter exactly.
-    rows = _load_rows(days=days + 1)
+    people_catalog = load_people_map()
+    all_time = is_all_time(days)
+    days = 0 if all_time else max(1, int(days))
     now = _utcnow()
-    # Inclusive calendar day: "7 روز" = from 00:00 UTC of the day N days ago,
-    # not a rolling timestamp that drops same-morning news a few hours early.
-    window_start = (now - timedelta(days=days)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
+    window_start = window_start_utc(days, now=now)
+    # Load from one calendar day before window start so boundary mornings are never missed
+    # (all-time skips the lower bound entirely)
+    rows = _load_rows(days=0 if all_time else days + 1, now=now)
+
+    analysis_ids = [
+        int(r["analysis_id"]) for r in rows if r.get("analysis_id") is not None
+    ]
+    linked_map = linked_people_for_analyses(analysis_ids)
 
     enriched = []
     actor_heat: dict[str, float] = defaultdict(float)
     actor_count: dict[str, int] = defaultdict(int)
+    person_count: dict[str, int] = defaultdict(int)
+    person_analysis_ids: dict[str, list[int]] = defaultdict(list)
     pair_weight: dict[tuple[str, str], float] = defaultdict(float)
     window_relation_rows: list[dict[str, Any]] = []
     window_tension_rows: list[dict[str, Any]] = []
@@ -216,8 +278,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         claim_actors = _match_actors(claim_text, actors_catalog)
         blob_actors = _match_actors(full_text, actors_catalog)
         actors = claim_actors or blob_actors
-        # If claim found some, keep only claim actors for pair scores (avoid evidence-only noise)
-        score_actors = claim_actors if claim_actors else blob_actors
+        score_actors = _score_actors_for_relations(
+            claim_actors, blob_actors, claim_text
+        )
         scored = _item_tension(row, actors, claim_text)
         tension = float(scored["item_tension"])
         conf = float(scored["trust"])
@@ -238,8 +301,20 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         except Exception:
             pass
 
-        # Exact window: missing timestamps are excluded (do not inflate every range)
-        in_window = ts is not None and ts >= window_start
+        aid = int(row["analysis_id"])
+        people_ids = list(linked_map.get(aid) or [])
+        matched = match_people(claim_text or full_text, people_catalog)
+        for pid in matched:
+            if pid not in people_ids:
+                people_ids.append(pid)
+        if people_ids:
+            try:
+                link_analysis_people(aid, people_ids)
+            except Exception:
+                pass
+
+        # Inclusive calendar window; missing timestamps are excluded
+        in_window = _ts_in_window(ts, window_start, window_end=now)
         age_days = ((now - ts).total_seconds() / 86400.0) if ts is not None else None
         if in_window:
             assert age_days is not None and ts is not None
@@ -248,6 +323,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             for a in actors:
                 actor_heat[a] += tension
                 actor_count[a] += 1
+            for pid in people_ids:
+                person_count[pid] += 1
+                person_analysis_ids[pid].append(aid)
             for rel in pair_scores:
                 pair = (rel["actor_a"], rel["actor_b"])
                 pair_weight[pair] += abs(float(rel["score"])) + float(rel["tension"]) * 0.35
@@ -255,6 +333,9 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                     {**rel, "analysis_id": row.get("analysis_id")}
                 )
 
+        post_text = (row.get("text") or "").strip()
+        summary_fa = (row.get("summary_fa") or row.get("verdict_fa") or "").strip()
+        context_fa = (row.get("context_fa") or "").strip()
         enriched.append(
             {
                 "analysis_id": row["analysis_id"],
@@ -262,11 +343,14 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "label": row.get("label"),
                 "score": row.get("score"),
                 "confidence": row.get("confidence"),
-                "summary_fa": row.get("summary_fa") or row.get("verdict_fa") or "",
+                "summary_fa": summary_fa,
+                "context_fa": context_fa,
+                "text": post_text,
                 "post_url": row.get("post_url"),
                 "source_handle": row.get("source_handle"),
                 "image_url": row.get("image_url"),
                 "actors": actors,
+                "people": people_ids,
                 "escalation_terms": scored["escalation_terms"],
                 "item_tension": scored["item_tension"],
                 "age_days": round(age_days, 3) if age_days is not None else None,
@@ -287,8 +371,40 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
 
     # Persist who appeared in this window (no double-count on every API hit)
     observe_actors(dict(actor_count))
+    observe_people(dict(person_count))
+    people_catalog = load_people_map()
+    try:
+        from src.situation.people_photos import ensure_avatars_for, ensure_roles_for
+
+        # First pass: only people never looked up (avatar_source IS NULL)
+        ensure_avatars_for(list(person_count.keys()), limit=10)
+        # Fill empty/generic roles from Wikipedia backgrounds
+        ensure_roles_for(list(person_count.keys()), limit=12)
+        people_catalog = load_people_map()
+        # Cheap retry: up to 3 window people stuck on generated / empty URL
+        retry_ids = [
+            pid
+            for pid in person_count
+            if not (people_catalog.get(pid) or {}).get("avatar_url")
+        ]
+        if retry_ids:
+            ensure_avatars_for(retry_ids, limit=3, force=True)
+            people_catalog = load_people_map()
+    except Exception:
+        pass
     pair_stances = aggregate_pair_stances(window_relation_rows)
-    escalation = aggregate_escalation(window_tension_rows, window_days=float(days))
+    esc_window = float(days)
+    if all_time:
+        if window_timestamps:
+            esc_window = max(
+                1.0,
+                (now - min(window_timestamps)).total_seconds() / 86400.0,
+            )
+        else:
+            esc_window = 30.0
+    escalation = aggregate_escalation(
+        window_tension_rows, window_days=esc_window
+    )
     escalation_pct = float(escalation["escalation_pct"])
     band = str(escalation["band"])
     band_fa = str(escalation["band_fa"])
@@ -297,29 +413,12 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     methodology = escalation.get("methodology") or {}
 
     sample_size = len(window_tension_rows)
-    if window_timestamps:
-        oldest = min(window_timestamps)
-        newest = max(window_timestamps)
-        data_span_days = max(
-            0.0, (newest - oldest).total_seconds() / 86400.0
-        )
-        # True coverage from "now" back to oldest item in the selected window
-        coverage_days = max(
-            0.0, (now - oldest).total_seconds() / 86400.0
-        )
-    else:
-        oldest = newest = None
-        data_span_days = 0.0
-        coverage_days = 0.0
-    window_coverage = {
-        "requested_days": days,
-        "coverage_days": round(coverage_days, 2),
-        "data_span_days": round(data_span_days, 2),
-        "sample_size": sample_size,
-        "partial": coverage_days + 0.5 < float(days),
-        "oldest_at": oldest.isoformat() if oldest else None,
-        "newest_at": newest.isoformat() if newest else None,
-    }
+    window_coverage = coverage_stats(
+        window_timestamps,
+        days=days,
+        now=now,
+        window_start=window_start,
+    )
     # Only actors that appeared in this window (auto from news)
     actors_out = []
     for aid, count in actor_count.items():
@@ -450,11 +549,17 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             {
                 "analysis_id": e.get("analysis_id"),
                 "title": (e.get("summary_fa") or "")[:160] or "بدون عنوان",
+                "summary_fa": e.get("summary_fa") or "",
+                "context_fa": e.get("context_fa") or "",
+                "text": e.get("text") or "",
                 "ts": e.get("created_at"),
                 "telegram_url": e.get("post_url"),
                 "band": level_from_tension(t),
                 "item_tension": round(t, 1),
+                "image_url": e.get("image_url"),
+                "source_handle": e.get("source_handle"),
                 "actors": list(e.get("actors") or []),
+                "people": list(e.get("people") or []),
                 "relations": rels,
                 "label": e.get("label"),
                 "confidence": e.get("confidence"),
@@ -527,7 +632,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "شاخص تنش Trust از شدت درگیری (Goldstein/CAMEO) × اعتماد (GDELT) "
         "و شیوع کنترل‌شده (ACLED √) ساخته می‌شود؛ پیش‌بینی قطعی جنگ نیست."
     )
-    if window_coverage["partial"]:
+    if window_coverage.get("partial"):
         disclaimer += (
             f" پوشش واقعی داده حدود {window_coverage['coverage_days']:.0f} روز است "
             f"(کمتر از بازهٔ انتخابی {days} روز)."
@@ -537,6 +642,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "generated_at": now.isoformat(),
         "as_of": now.isoformat(),
         "window_days": days,
+        "window_label": "all" if all_time else str(days),
         "sample_size": sample_size,
         "total_analyses_loaded": len(rows),
         "escalation_pct": round(escalation_pct, 1),
@@ -552,6 +658,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             "analyzed": sample_size,
             "window_days": days,
             "as_of": now.isoformat(),
+            "window_start": window_start.isoformat(),
             "total_loaded": len(rows),
             "index_confidence": index_confidence,
             "coverage_days": window_coverage["coverage_days"],
@@ -562,6 +669,13 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
             {**a, "name_fa": a["title_fa"], "score": a["heat"]} for a in actors_out
         ],
         "actor_schema": actors_public_schema(),
+        "people": _people_payload(
+            person_count,
+            person_analysis_ids,
+            people_catalog,
+            actors_catalog,
+        ),
+        "people_schema": people_public_schema(),
         "relation_schema": relations_public_schema(),
         "relations": relations,
         "graph": graph,
@@ -571,3 +685,40 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "timeline": timeline_out,
         "feed": feed_out,
     }
+
+
+def _people_payload(
+    person_count: dict[str, int],
+    person_analysis_ids: dict[str, list[int]],
+    people_catalog: dict[str, dict[str, Any]],
+    actors_catalog: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for pid, count in person_count.items():
+        if count <= 0:
+            continue
+        meta = people_catalog.get(pid) or {}
+        country_id = meta.get("country_actor_id") or ""
+        actor_meta = actors_catalog.get(country_id) or {}
+        ids = list(dict.fromkeys(person_analysis_ids.get(pid) or []))
+        out.append(
+            {
+                "id": pid,
+                "name_fa": meta.get("name_fa") or pid,
+                "name_en": meta.get("name_en") or "",
+                "country_actor_id": country_id,
+                "country_fa": meta.get("country_fa")
+                or actor_meta.get("title_fa")
+                or "",
+                "country_flag": actor_meta.get("flag") or "",
+                "country_flag_code": actor_meta.get("flag_code") or "",
+                "role_fa": meta.get("role_fa") or "",
+                "avatar_url": meta.get("avatar_url") or "",
+                "avatar_source": meta.get("avatar_source"),
+                "source": meta.get("source") or "discovered",
+                "mentions": count,
+                "analysis_ids": ids,
+            }
+        )
+    out.sort(key=lambda x: (-int(x.get("mentions") or 0), x.get("name_fa") or ""))
+    return out

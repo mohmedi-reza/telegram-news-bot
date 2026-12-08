@@ -80,7 +80,7 @@ jobs:
               (out / "briefing.json").write_text(
                   json.dumps(light, ensure_ascii=False), encoding="utf-8"
               )
-          for d in (7, 14, 30):
+          for d in (7, 14, 30, 0):
               r = build_situation_report(days=d)
               if light:
                   r["briefing"] = {
@@ -99,10 +99,11 @@ jobs:
                       )
                       if k in light
                   }
-              (out / f"situation-{d}.json").write_text(
+              key = "all" if d == 0 else str(d)
+              (out / f"situation-{key}.json").write_text(
                   json.dumps(r, ensure_ascii=False), encoding="utf-8"
               )
-              print("wrote", d, r.get("escalation_pct"))
+              print("wrote", key, r.get("escalation_pct"))
           PY
           # site root for Pages
           rm -rf _site

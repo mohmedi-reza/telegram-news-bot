@@ -202,6 +202,68 @@ def cmd_publish_board(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_people_avatars(args: argparse.Namespace) -> int:
+    """Resolve / refresh official person portraits via free Wikimedia APIs."""
+    from src.situation.people import ensure_people_schema, load_people_map
+    from src.situation.people_photos import ensure_avatar, refresh_missing_avatars
+
+    ensure_people_schema()
+    if args.refresh_missing:
+        stats = refresh_missing_avatars(limit=args.limit)
+        print(
+            f"refresh-missing tried={stats['tried']} ok={stats['ok']} "
+            f"fail={stats['fail']} pending={stats['pending']}"
+        )
+    catalog = load_people_map()
+    people = list(catalog.values())
+    if args.all:
+        people.sort(key=lambda p: -int(p.get("mention_count") or 0))
+        ok = fail = 0
+        for person in people[: args.limit]:
+            url = ensure_avatar(person, force=True)
+            status = "ok" if url else "miss"
+            if url:
+                ok += 1
+            else:
+                fail += 1
+            print(f"  [{status}] {person.get('id')}: {(url or '')[:88]}")
+        print(f"done ok={ok} miss={fail}")
+    else:
+        with_url = sum(1 for p in people if (p.get("avatar_url") or "").strip())
+        print(f"people={len(people)} with_photo={with_url} without={len(people) - with_url}")
+        for p in sorted(people, key=lambda x: -int(x.get("mention_count") or 0))[:20]:
+            flag = "img" if (p.get("avatar_url") or "").strip() else "gen"
+            print(
+                f"  [{flag}] {p.get('id')} mentions={p.get('mention_count') or 0} "
+                f"src={p.get('avatar_source')}"
+            )
+    return 0
+
+
+def cmd_people_backfill(args: argparse.Namespace) -> int:
+    """Extract/link people from all archived analyses (+ avatars)."""
+    from src.situation.people_backfill import backfill_people
+
+    stats = backfill_people(
+        settings=Settings(),
+        batch_size=args.batch_size,
+        limit=args.limit,
+        skip_llm=args.skip_llm,
+        fetch_avatars=not args.skip_avatars,
+        avatar_limit=args.avatar_limit,
+    )
+    print(
+        f"registry={stats['registry_size']} discovered={stats['discovered_count']} "
+        f"analyses_with_people={stats['analyses_with_people']}/{stats['analyses_total']} "
+        f"links={stats['links_total']}"
+    )
+    print("alias1", stats.get("alias_pass_1"))
+    print("llm", stats.get("llm"))
+    print("alias2", stats.get("alias_pass_2"))
+    print("avatars", stats.get("avatars"))
+    return 0
+
+
 def cmd_serve_miniapp(args: argparse.Namespace) -> int:
     """Serve Trust News Situation Mini App (FastAPI + static UI)."""
     try:
@@ -308,6 +370,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="پست پین Situation Board در کانال + Menu Button",
     )
     board.set_defaults(func=cmd_publish_board)
+
+    pav = sub.add_parser(
+        "people-avatars",
+        help="پرتره رسمی اشخاص از Wikimedia/Wikidata (رایگان)",
+    )
+    pav.add_argument(
+        "--all",
+        action="store_true",
+        help="برای همه اشخاص دوباره جستجو کن (force)",
+    )
+    pav.add_argument(
+        "--refresh-missing",
+        action="store_true",
+        help="فقط کسانی که عکس ندارند را دوباره امتحان کن",
+    )
+    pav.add_argument("--limit", type=int, default=40)
+    pav.set_defaults(func=cmd_people_avatars)
+
+    pbf = sub.add_parser(
+        "people-backfill",
+        help="استخراج/لینک اشخاص از همه تحلیل‌های آرشیو + اواتار",
+    )
+    pbf.add_argument("--limit", type=int, default=None, help="حداکثر تعداد تحلیل")
+    pbf.add_argument("--batch-size", type=int, default=8)
+    pbf.add_argument("--skip-llm", action="store_true", help="فقط alias match")
+    pbf.add_argument("--skip-avatars", action="store_true")
+    pbf.add_argument("--avatar-limit", type=int, default=40)
+    pbf.set_defaults(func=cmd_people_backfill)
 
     return parser
 

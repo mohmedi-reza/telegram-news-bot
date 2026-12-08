@@ -45,6 +45,13 @@ class Verdict(BaseModel):
     evidence_used: list[str] = Field(default_factory=list)
 
 
+class PersonMention(BaseModel):
+    name_fa: str = ""
+    name_en: str = ""
+    country: str = ""
+    role_fa: str = ""
+
+
 class AnalysisResult(BaseModel):
     post: NewsPost
     evidence: list[EvidenceItem]
@@ -54,3 +61,4 @@ class AnalysisResult(BaseModel):
     search_queries: list[str] = Field(default_factory=list)
     core_claim_en: str = ""
     claim_atoms: list[str] = Field(default_factory=list)
+    people: list[PersonMention] = Field(default_factory=list)

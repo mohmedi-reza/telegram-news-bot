@@ -387,11 +387,17 @@ def build_neural_graph(
                     "analysis_id": int(aid),
                     "title": (it.get("summary_fa") or it.get("title") or "")[:160]
                     or "بدون عنوان",
+                    "summary_fa": it.get("summary_fa") or "",
+                    "context_fa": it.get("context_fa") or "",
+                    "text": it.get("text") or "",
                     "ts": it.get("created_at"),
                     "telegram_url": it.get("post_url"),
                     "band": level_from_tension(float(it.get("item_tension") or 0)),
                     "item_tension": round(float(it.get("item_tension") or 0), 1),
+                    "image_url": it.get("image_url"),
+                    "source_handle": it.get("source_handle"),
                     "actors": list(it.get("actors") or []),
+                    "people": list(it.get("people") or []),
                     "label": it.get("label"),
                 }
             )

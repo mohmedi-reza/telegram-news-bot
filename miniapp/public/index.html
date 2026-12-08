@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=relFix1" />
+  <link rel="stylesheet" href="./assets/app.css?v=roleWiki1" />
 </head>
 <body>
   <div class="app">
@@ -41,9 +41,10 @@
         <label class="window-dd">
           <span class="sr-only">بازه زمانی</span>
           <select id="windows" aria-label="بازه زمانی">
-            <option value="7" selected>۷ روز</option>
+            <option value="7">۷ روز</option>
             <option value="14">۱۴ روز</option>
             <option value="30">۳۰ روز</option>
+            <option value="all">تمام مدت</option>
           </select>
         </label>
       </div>
@@ -72,6 +73,28 @@
             <p class="risk" id="briefRisk"></p>
           </div>
         </article>
+        <nav class="jump-strip" id="jumpStrip" aria-label="میانبر بخش‌ها">
+          <button type="button" class="jump-card" data-jump="graph">
+            <span class="jump-kicker">نقشه</span>
+            <strong>گراف روابط</strong>
+            <span class="jump-meta" id="jumpGraphMeta">—</span>
+          </button>
+          <button type="button" class="jump-card" data-jump="relations">
+            <span class="jump-kicker">رتبه‌بندی</span>
+            <strong>قوی‌ترین روابط</strong>
+            <span class="jump-meta" id="jumpRelMeta">—</span>
+          </button>
+          <button type="button" class="jump-card" data-jump="timeline">
+            <span class="jump-kicker">شواهد</span>
+            <strong>تایم‌لاین خبری</strong>
+            <span class="jump-meta" id="jumpTlMeta">—</span>
+          </button>
+          <button type="button" class="jump-card" data-jump="people">
+            <span class="jump-kicker">چهره‌ها</span>
+            <strong>اشخاص</strong>
+            <span class="jump-meta" id="jumpPeopleMeta">—</span>
+          </button>
+        </nav>
       </section>
 
       <section class="view" data-view="graph" id="view-graph" hidden>
@@ -154,14 +177,20 @@
         <div class="side-stack">
           <article class="panel">
             <div class="panel-head">
-              <h2>قوی‌ترین روابط</h2>
+              <div class="panel-title-block">
+                <h2>قوی‌ترین روابط</h2>
+                <p class="panel-sub">از گراف؛ ضربه بزن تا تایم‌لاین همان جفت باز شود</p>
+              </div>
               <span class="chip" id="synapseChip">۰</span>
             </div>
             <div class="panel-body match-list" id="matches"></div>
           </article>
           <article class="panel">
             <div class="panel-head">
-              <h2>هرمز و محرک‌ها</h2>
+              <div class="panel-title-block">
+                <h2>هرمز و محرک‌ها</h2>
+                <p class="panel-sub">فشار روی تنگه و عوامل تنش در همین بازه</p>
+              </div>
             </div>
             <div class="panel-body">
               <div class="hormuz" id="hormuz"></div>
@@ -174,7 +203,10 @@
       <section class="view" data-view="timeline" id="view-timeline" hidden>
         <article class="panel timeline-panel">
           <div class="panel-head">
-            <h2 id="timelineTitle">تایم‌لاین</h2>
+            <div class="panel-title-block">
+              <h2 id="timelineTitle">تایم‌لاین</h2>
+              <p class="panel-sub" id="timelineSub">خبرهای بازه را باز کن؛ از رابطه یا شخص هم می‌توانی فیلتر کنی</p>
+            </div>
             <button type="button" class="chip chip-clear" id="timelineClear" hidden>پاک کردن فیلتر</button>
           </div>
           <div class="timeline-filter" id="timelineFilterBar" hidden>
@@ -182,6 +214,19 @@
             <span class="tl-filter-count" id="timelineFilterCount"></span>
           </div>
           <div class="timeline panel-body" id="timeline"></div>
+        </article>
+      </section>
+
+      <section class="view" data-view="people" id="view-people" hidden>
+        <article class="panel people-panel">
+          <div class="panel-head">
+            <div class="panel-title-block">
+              <h2>اشخاص</h2>
+              <p class="panel-sub">روی هر نفر بزن تا تایم‌لاین خبری‌اش باز شود</p>
+            </div>
+            <span class="chip" id="peopleChip">۰</span>
+          </div>
+          <div class="panel-body people-list" id="peopleList"></div>
         </article>
       </section>
     </main>
@@ -230,14 +275,20 @@
         <span class="dock-ico" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="15" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M8 3v3M16 3v3M4 10h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         </span>
-        <span class="dock-label">تایم‌لاین</span>
+        <span class="dock-label">خبرها</span>
+      </button>
+      <button type="button" class="dock-item" data-view="people">
+        <span class="dock-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="3.2" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 19.2c1.6-3 4-4.5 6.5-4.5s4.9 1.5 6.5 4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </span>
+        <span class="dock-label">اشخاص</span>
       </button>
     </div>
   </nav>
 
   <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
-  <script src="./assets/graph.js?v=relFix1"></script>
-  <script src="./assets/app.js?v=relFix1"></script>
+  <script src="./assets/graph.js?v=tabsUx1"></script>
+  <script src="./assets/app.js?v=winAll1"></script>
 </body>
 </html>

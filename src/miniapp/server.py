@@ -58,7 +58,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/situation")
     def situation(
-        days: int = Query(14, ge=1, le=90),
+        days: int = Query(14, ge=0, le=3650),  # 0 = تمام مدت
         dev: bool = Query(False),
         authorization: str | None = Header(default=None),
         x_telegram_init_data: str | None = Header(default=None),
@@ -85,6 +85,26 @@ def create_app() -> FastAPI:
             items = [a for a in items if a.get("active") or a.get("mention_count", 0) > 0]
         items.sort(key=lambda a: (-int(a.get("mention_count") or 0), a.get("title_fa") or ""))
         return {"schema": actors_public_schema(), "actors": items, "count": len(items)}
+
+    @app.get("/api/people")
+    def people(
+        mentioned_only: bool = Query(False),
+        dev: bool = Query(False),
+        authorization: str | None = Header(default=None),
+        x_telegram_init_data: str | None = Header(default=None),
+    ) -> dict:
+        """Person registry with avatars (Wikimedia or generated)."""
+        _auth(authorization, x_telegram_init_data, dev)
+        from src.situation.people import load_people_map, people_public_schema
+
+        catalog = load_people_map()
+        items = list(catalog.values())
+        if mentioned_only:
+            items = [p for p in items if int(p.get("mention_count") or 0) > 0]
+        items.sort(
+            key=lambda p: (-int(p.get("mention_count") or 0), p.get("name_fa") or "")
+        )
+        return {"schema": people_public_schema(), "people": items, "count": len(items)}
 
     @app.get("/api/briefing")
     def briefing(

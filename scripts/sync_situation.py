@@ -20,9 +20,14 @@ from src.situation.engine import build_situation_report
 def main() -> int:
     settings = Settings()
     snapshots = {}
-    for d in (7, 14, 30):
-        snapshots[str(d)] = build_situation_report(days=d)
-        print(f"snapshot {d}d pct={snapshots[str(d)].get('escalation_pct')} edges={len((snapshots[str(d)].get('graph') or {}).get('edges') or [])}")
+    for d in (7, 14, 30, 0):
+        key = "all" if d == 0 else str(d)
+        snapshots[key] = build_situation_report(days=d)
+        label = "all" if d == 0 else f"{d}d"
+        print(
+            f"snapshot {label} pct={snapshots[key].get('escalation_pct')} "
+            f"edges={len((snapshots[key].get('graph') or {}).get('edges') or [])}"
+        )
 
     briefing = None
     if "--briefing" in sys.argv or os.environ.get("SYNC_BRIEFING") == "1":
@@ -39,6 +44,7 @@ def main() -> int:
     out_dir = ROOT / "miniapp" / "public" / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
     for k, v in snapshots.items():
+        # keys: "7" | "14" | "30" | "all"
         (out_dir / f"situation-{k}.json").write_text(
             json.dumps(v, ensure_ascii=False), encoding="utf-8"
         )

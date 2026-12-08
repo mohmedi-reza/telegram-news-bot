@@ -30,11 +30,36 @@ class ArchiveStore:
     def add(self, result: AnalysisResult) -> None:
         from src.telegram.publisher import format_main_caption, format_trustnews_reply
 
-        get_db().save_analysis(
+        analysis_id = get_db().save_analysis(
             result,
             caption_html=format_main_caption(result),
             analysis_html=format_trustnews_reply(result),
         )
+        try:
+            from src.situation.people import register_people_from_analysis
+
+            people_payload = [
+                p.model_dump() if hasattr(p, "model_dump") else dict(p)
+                for p in (result.people or [])
+            ]
+            blob = " ".join(
+                filter(
+                    None,
+                    [
+                        result.post.text,
+                        result.verdict.summary_fa,
+                        result.verdict.context_fa,
+                        result.verdict.rewritten_fa,
+                    ],
+                )
+            )
+            register_people_from_analysis(
+                analysis_id,
+                people_payload,
+                text=blob,
+            )
+        except Exception:
+            pass
 
     def latest(self, *, limit: int = 5) -> list[dict[str, Any]]:
         return get_db().latest_archive(limit=limit)

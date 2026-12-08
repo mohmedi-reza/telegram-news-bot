@@ -179,6 +179,39 @@ CREATE INDEX IF NOT EXISTS idx_analysis_relations_analysis
   ON analysis_relations(analysis_id);
 CREATE INDEX IF NOT EXISTS idx_analysis_relations_pair
   ON analysis_relations(actor_a, actor_b);
+
+CREATE TABLE IF NOT EXISTS situation_people (
+  id TEXT PRIMARY KEY,
+  name_fa TEXT NOT NULL,
+  name_en TEXT NOT NULL DEFAULT '',
+  country_actor_id TEXT NOT NULL DEFAULT '',
+  country_fa TEXT NOT NULL DEFAULT '',
+  role_fa TEXT NOT NULL DEFAULT '',
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  avatar_url TEXT NOT NULL DEFAULT '',
+  avatar_source TEXT,
+  source TEXT NOT NULL DEFAULT 'seed',
+  mention_count INTEGER NOT NULL DEFAULT 0,
+  first_seen_at TEXT,
+  last_seen_at TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_situation_people_country
+  ON situation_people(country_actor_id);
+CREATE INDEX IF NOT EXISTS idx_situation_people_mentions
+  ON situation_people(mention_count);
+
+CREATE TABLE IF NOT EXISTS analysis_people (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  analysis_id INTEGER NOT NULL REFERENCES analyses(id) ON DELETE CASCADE,
+  person_id TEXT NOT NULL REFERENCES situation_people(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  UNIQUE(analysis_id, person_id)
+);
+CREATE INDEX IF NOT EXISTS idx_analysis_people_analysis
+  ON analysis_people(analysis_id);
+CREATE INDEX IF NOT EXISTS idx_analysis_people_person
+  ON analysis_people(person_id);
 """
 
 
