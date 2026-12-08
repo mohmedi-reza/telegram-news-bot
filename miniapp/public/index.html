@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=tmView1" />
+  <link rel="stylesheet" href="./assets/app.css?v=milIco3" />
 </head>
 <body>
   <div class="app">
@@ -18,20 +18,19 @@
       <div class="top-metrics" id="topMetrics" data-band="watch">
         <div class="tm tm-status" id="tmStatus" data-band="watch">
           <div class="tm-ico" aria-hidden="true">
-            <!-- Google Noto Animated Emoji (CC BY 4.0) -->
-            <img class="ico" data-for="calm" src="https://fonts.gstatic.com/s/e/notoemoji/latest/1f54a/512.webp" alt="" width="32" height="32" decoding="async" />
-            <img class="ico" data-for="watch" src="https://fonts.gstatic.com/s/e/notoemoji/latest/1f9d0/512.webp" alt="" width="32" height="32" decoding="async" />
-            <img class="ico" data-for="elevated" src="https://fonts.gstatic.com/s/e/notoemoji/latest/26a0/512.webp" alt="" width="32" height="32" decoding="async" />
-            <img class="ico" data-for="critical" src="https://fonts.gstatic.com/s/e/notoemoji/latest/1f525/512.webp" alt="" width="32" height="32" decoding="async" />
-            <span class="ico ico-static" data-for="calm">🕊️</span>
-            <span class="ico ico-static" data-for="watch">🧐</span>
-            <span class="ico ico-static" data-for="elevated">⚠️</span>
-            <span class="ico ico-static" data-for="critical">🔥</span>
+            <!-- milsymbol — NATO APP-6 / MIL-STD-2525 -->
+            <img class="ico" data-for="calm" src="./assets/mil/calm.svg" alt="" width="40" height="40" decoding="async" />
+            <img class="ico" data-for="watch" src="./assets/mil/watch.svg" alt="" width="40" height="40" decoding="async" />
+            <img class="ico" data-for="elevated" src="./assets/mil/elevated.svg" alt="" width="40" height="40" decoding="async" />
+            <img class="ico" data-for="critical" src="./assets/mil/critical.svg" alt="" width="40" height="40" decoding="async" />
+            <span class="ico ico-static" data-for="calm">▮</span>
+            <span class="ico ico-static" data-for="watch">◎</span>
+            <span class="ico ico-static" data-for="elevated">F</span>
+            <span class="ico ico-static" data-for="critical">◆</span>
           </div>
           <div class="tm-copy">
-            <span class="tm-label">وضعیت</span>
+            <strong class="tm-label" id="band">—</strong>
             <div class="tm-value-row">
-              <strong class="tm-value" id="band">—</strong>
               <span class="tm-score" aria-label="تنش"><span id="pct">—</span></span>
             </div>
           </div>
@@ -239,6 +238,6 @@
   <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
   <script src="./assets/graph.js?v=edgeTL2"></script>
-  <script src="./assets/app.js?v=tmView1"></script>
+  <script src="./assets/app.js?v=milIco3"></script>
 </body>
 </html>
