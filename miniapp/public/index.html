@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=apple3" />
+  <link rel="stylesheet" href="./assets/app.css?v=tension1" />
 </head>
 <body>
   <div class="app">
@@ -49,7 +49,7 @@
           </div>
         </div>
         <div class="tm tm-num">
-          <span>تنش</span>
+          <span>تنش /۱۰۰</span>
           <strong id="pct">—</strong>
         </div>
         <div class="tm tm-num">
@@ -95,10 +95,10 @@
             <div class="toolbar-row">
               <div class="filters" id="kindFilters">
                 <button type="button" data-kind="all" class="active">همه</button>
-                <button type="button" data-kind="conflict">منفی</button>
-                <button type="button" data-kind="entangled">زرد</button>
-                <button type="button" data-kind="cooperation">مثبت</button>
-                <button type="button" data-kind="neutral">خنثی</button>
+                <button type="button" data-kind="conflict">درگیری</button>
+                <button type="button" data-kind="entangled">دوپهلو</button>
+                <button type="button" data-kind="cooperation">همکاری</button>
+                <button type="button" data-kind="neutral">بی‌طرف</button>
               </div>
             </div>
             <div class="toolbar-row">
@@ -119,10 +119,10 @@
             <div class="graph-wrap">
               <canvas id="neural" aria-label="گراف روابط بازیگران"></canvas>
               <div class="edge-legend">
-                <span class="lg conflict">قرمز · منفی</span>
-                <span class="lg coop">سبز · مثبت</span>
-                <span class="lg entangled">زرد · مختلط</span>
-                <span class="lg neutral">خاکستری · خنثی</span>
+                <span class="lg conflict">قرمز · درگیری</span>
+                <span class="lg coop">سبز · همکاری</span>
+                <span class="lg entangled">زرد · دوپهلو</span>
+                <span class="lg neutral">خاکستری · بی‌طرف</span>
               </div>
             </div>
           </div>
@@ -193,7 +193,7 @@
     </div>
   </nav>
 
-  <script src="./assets/graph.js?v=apple3"></script>
-  <script src="./assets/app.js?v=apple3"></script>
+  <script src="./assets/graph.js?v=tension1"></script>
+  <script src="./assets/app.js?v=tension1"></script>
 </body>
 </html>

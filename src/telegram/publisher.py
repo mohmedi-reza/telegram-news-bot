@@ -170,10 +170,10 @@ def _evidence_links(result: AnalysisResult, *, limit: int = 5) -> list[EvidenceI
 
 
 def _score_line(v: Verdict) -> str:
-    """Minimal score line for the MAIN news post — no bars, no shouty headers."""
+    """Minimal reality score line — calibrated truth %, no bars."""
     score = _truth_score(v)
     label = LABEL_FA.get(v.label, v.label)
-    return f"<b>{_fa_digits(score)}</b><i>/۱۰۰</i>  ·  {_esc(label)}"
+    return f"واقعیت <b>{_fa_digits(score)}</b><i>/۱۰۰</i>  ·  {_esc(label)}"
 
 
 # Always strip these intake channels even if post.source_handle is missing.

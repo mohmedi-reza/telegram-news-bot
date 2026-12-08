@@ -9,8 +9,15 @@ from src.queue_store import QueueStore
 from src.sources.telegram_web import fetch_latest_posts
 from src.storage import StateStore
 from src.telegram.publisher import TelegramClient
+from src.triage import TriageResult, triage_text
 
 logger = logging.getLogger(__name__)
+
+
+def triage_post(post: NewsPost) -> TriageResult:
+    """Cheap schema gate: skip satire/opinion before any AI/search spend."""
+    return triage_text(post.text)
+
 
 def analyze_post(
     post: NewsPost,
@@ -99,6 +106,34 @@ def resolve_queue(
 
         attempts = int(meta.get("attempts") or 0)
         try:
+            gate = triage_post(post)
+            if not gate.worth_analyze:
+                status = gate.status_tag
+                logger.info(
+                    "Triage skip %s category=%s claimability=%s reasons=%s",
+                    post.url,
+                    gate.category,
+                    gate.score,
+                    " | ".join(gate.reasons),
+                )
+                if dry_run:
+                    continue
+                store.mark(
+                    post.source_id,
+                    post.post_id,
+                    status=status,
+                    confidence=0,
+                )
+                queue.mark_done(key, result_status=status)
+                if tg and settings.notify_admin_skips:
+                    tg.notify_admin(
+                        f"<b>Trust News</b> — رد triage (بدون AI)\n"
+                        f"<code>{post.url}</code>\n"
+                        f"{gate.category} · {gate.score}/100\n"
+                        f"{' · '.join(gate.reasons)}"
+                    )
+                continue
+
             result = analyze_post(post, settings=settings, analyzer=analyzer)
             results.append(result)
 
@@ -208,6 +243,22 @@ def analyze_recent_posts(
     results: list[AnalysisResult] = []
     for post in ordered:
         try:
+            gate = triage_post(post)
+            if not gate.worth_analyze:
+                logger.info(
+                    "History triage skip %s category=%s score=%s",
+                    post.url,
+                    gate.category,
+                    gate.score,
+                )
+                if not store.seen(post.source_id, post.post_id):
+                    store.mark(
+                        post.source_id,
+                        post.post_id,
+                        status=gate.status_tag,
+                        confidence=0,
+                    )
+                continue
             result = analyze_post(post, settings=settings, analyzer=analyzer)
             results.append(result)
             # Mark seen so the durable queue won't re-treat as brand-new flood

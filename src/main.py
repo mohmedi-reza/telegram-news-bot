@@ -111,6 +111,21 @@ def cmd_list_sources(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_triage(args: argparse.Namespace) -> int:
+    """Dry-run the zero-cost claimability gate on text or stdin."""
+    from src.triage import triage_text
+
+    text = args.text
+    if not text:
+        text = sys.stdin.read()
+    r = triage_text(text)
+    decision = "ANALYZE" if r.worth_analyze else "SKIP"
+    print(f"{decision}  category={r.category}  score={r.score}/100")
+    print("reasons:", " | ".join(r.reasons) or "(none)")
+    print("signals:", r.signals)
+    return 0 if r.worth_analyze else 2
+
+
 def cmd_bot(_: argparse.Namespace) -> int:
     """User bot: Situation Board commands only (no news DMs). Channel publish untouched."""
     from src.bot import TrustNewsBot
@@ -254,6 +269,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     lst = sub.add_parser("list-sources", help="لیست منابع")
     lst.set_defaults(func=cmd_list_sources)
+
+    triage = sub.add_parser(
+        "triage",
+        help="تست gate قبل از AI: آیا متن ارزش راستی‌آزمایی دارد؟",
+    )
+    triage.add_argument("text", nargs="?", default=None, help="متن پست (یا stdin)")
+    triage.set_defaults(func=cmd_triage)
 
     bot = sub.add_parser("bot", help="ربات تلگرام: /start خوش‌آمد + انتخاب خبر جدید/قبلی")
     bot.set_defaults(func=cmd_bot)

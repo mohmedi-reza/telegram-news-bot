@@ -14,10 +14,10 @@ from src.telegram.publisher import TelegramClient
 logger = logging.getLogger(__name__)
 
 BAND_FA = {
-    "calm": "صلح",
-    "watch": "عادی",
+    "calm": "آرام",
+    "watch": "تحت‌نظر",
     "elevated": "تنش",
-    "critical": "جنگ",
+    "critical": "بحرانی",
 }
 STANCE_FA = {
     "negative": "منفی 🔴",
@@ -118,13 +118,21 @@ class TrustNewsBot:
         pct = round(float(r.get("escalation_pct") or 0))
         band = str(r.get("band") or "watch")
         band_fa = r.get("band_fa") or BAND_FA.get(band, band)
+        idx_conf = r.get("index_confidence")
+        comps = r.get("tension_components") or {}
         stats = (r.get("graph") or {}).get("stats") or {}
         actors = len(r.get("actors") or [])
         edges = len((r.get("graph") or {}).get("edges") or [])
+        conf_line = (
+            f"اطمینان شاخص: {int(idx_conf)}٪ · نمونه {comps.get('sample_size') or r.get('sample_size') or 0}\n"
+            if idx_conf is not None
+            else ""
+        )
         text = (
             f"<b>وضعیت · ۷ روز</b>\n"
-            f"شاخص تنش: <b>{pct}</b>/۱۰۰\n"
-            f"سطح: <b>{band_fa}</b>\n"
+            f"تنش: <b>{pct}</b>/۱۰۰ · {BAND_FA.get(band, band)}\n"
+            f"{band_fa}\n"
+            f"{conf_line}"
             f"بازیگران: {actors} · روابط: {edges}\n"
             f"سیناپس: {stats.get('synapses') or 0}"
         )

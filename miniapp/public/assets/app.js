@@ -84,22 +84,22 @@
 
   // Short plain labels: everyone should get these at a glance
   const bandFa = {
-    calm: "صلح",
-    watch: "عادی",
+    calm: "آرام",
+    watch: "تحت‌نظر",
     elevated: "تنش",
-    critical: "جنگ",
+    critical: "بحرانی",
   };
   const kindFa = {
-    conflict: "منفی",
-    cooperation: "مثبت",
-    entangled: "زرد",
-    neutral: "خنثی",
+    conflict: "درگیری",
+    cooperation: "همکاری",
+    entangled: "دوپهلو",
+    neutral: "بی‌طرف",
   };
   const stanceFa = {
-    negative: "منفی",
-    positive: "مثبت",
-    mixed: "زرد",
-    neutral: "خنثی",
+    negative: "درگیری",
+    positive: "همکاری",
+    mixed: "دوپهلو",
+    neutral: "بی‌طرف",
   };
 
   function flagHtml(node) {
@@ -197,8 +197,28 @@
     }
   }
 
+  function linkedActorIdsForCurrentKind(graphData) {
+    const edges = graphData?.edges || [];
+    if (kind === "all" && minStrength <= 0) return null;
+    const ids = new Set();
+    for (const e of edges) {
+      if (kind !== "all" && e.kind !== kind) continue;
+      if ((e.strength || e.match || 0) < minStrength) continue;
+      ids.add(e.source);
+      ids.add(e.target);
+    }
+    return ids;
+  }
+
   function refreshGraph() {
     if (!rawData?.graph) return;
+    // Drop actor picks that don't belong to the active stance category.
+    const allowed = linkedActorIdsForCurrentKind(rawData.graph);
+    if (allowed) {
+      for (const id of [...selectedActors]) {
+        if (!allowed.has(id)) selectedActors.delete(id);
+      }
+    }
     graph.setFilters({
       kind,
       actors: selectedActors.size ? new Set(selectedActors) : null,
@@ -207,18 +227,37 @@
     graph.applyFilters();
     const stats = rawData.graph.stats || {};
     if (el.graphHint) {
-      el.graphHint.textContent = `${graph.nodes.length} کشور · ${graph.edges.length} رابطه`;
+      const kindLabel = kind === "all" ? "" : ` · ${kindFa[kind] || kind}`;
+      el.graphHint.textContent = `${graph.nodes.length} کشور · ${graph.edges.length} رابطه${kindLabel}`;
     }
     if (el.synapseChip) {
       el.synapseChip.textContent = `${stats.synapses || 0} سیناپس`;
     }
-    renderLegend(rawData.graph);
+    // Actor chips + side legend follow the same filtered node set as the canvas.
+    renderActorFiltersFromNodes(graph.nodes);
+    renderLegendFromNodes(graph.nodes);
     renderMatches(rawData);
   }
 
+  function visibleActorNodes(graphData) {
+    // Prefer live filtered graph nodes; fall back to mentioned actors.
+    if (graph?.nodes?.length) return [...graph.nodes];
+    return (graphData.nodes || []).filter((n) => (n.mentions || 0) > 0);
+  }
+
   function renderActorFilters(graphData) {
-    const nodes = (graphData.nodes || []).filter((n) => (n.mentions || 0) > 0);
-    el.actorFilters.innerHTML = nodes
+    renderActorFiltersFromNodes(visibleActorNodes(graphData));
+  }
+
+  function renderActorFiltersFromNodes(nodes) {
+    const list = [...(nodes || [])].sort(
+      (a, b) => (b.activation || 0) - (a.activation || 0)
+    );
+    // Drop actor selections that vanished under the current kind filter.
+    for (const id of [...selectedActors]) {
+      if (!list.some((n) => n.id === id)) selectedActors.delete(id);
+    }
+    el.actorFilters.innerHTML = list
       .map((n) => {
         const on = selectedActors.size === 0 || selectedActors.has(n.id);
         return `<button type="button" data-actor="${escAttr(n.id)}" class="${on && selectedActors.has(n.id) ? "active" : ""}">${flagHtml(n)} ${esc(n.label)}</button>`;
@@ -230,7 +269,6 @@
       const id = btn.dataset.actor;
       if (selectedActors.has(id)) selectedActors.delete(id);
       else selectedActors.add(id);
-      // update active styles
       for (const b of el.actorFilters.querySelectorAll("button")) {
         b.classList.toggle("active", selectedActors.has(b.dataset.actor));
       }
@@ -238,11 +276,11 @@
     };
   }
 
-  function renderLegend(graphData) {
-    const nodes = [...(graphData.nodes || [])]
-      .filter((n) => (n.mentions || 0) > 0)
-      .sort((a, b) => (b.activation || 0) - (a.activation || 0));
-    const rows = nodes
+  function renderLegendFromNodes(nodes) {
+    const list = [...(nodes || [])].sort(
+      (a, b) => (b.activation || 0) - (a.activation || 0)
+    );
+    const rows = list
       .map((n) => {
         const dim =
           selectedActors.size > 0 && !selectedActors.has(n.id) ? "dim" : "";
@@ -250,7 +288,11 @@
       })
       .join("");
     if (el.actorLegend) {
-      el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${rows || `<div class="row dim">هنوز بازیگری از خبرها نیست</div>`}`;
+      const empty =
+        kind !== "all"
+          ? `در دسته «${kindFa[kind] || kind}» بازیگری نیست`
+          : "هنوز بازیگری از خبرها نیست";
+      el.actorLegend.innerHTML = `<div class="title">بازیگران</div>${rows || `<div class="row dim">${empty}</div>`}`;
     }
   }
 
@@ -308,11 +350,28 @@
     const band = ["calm", "watch", "elevated", "critical"].includes(data.band)
       ? data.band
       : "watch";
-    el.pct.textContent = `${score}٪`;
+    const idxConf =
+      data.index_confidence != null ? Math.round(Number(data.index_confidence)) : null;
+    el.pct.textContent = `${score}`;
+    el.pct.title =
+      idxConf != null
+        ? `شاخص تنش ۰–۱۰۰ · اطمینان محاسبه ${idxConf}٪`
+        : "شاخص تنش ۰–۱۰۰";
     el.band.textContent = bandFa[band] || band;
-    if (el.tmStatus) el.tmStatus.dataset.band = band;
+    if (el.tmStatus) {
+      el.tmStatus.dataset.band = band;
+      el.tmStatus.title = data.band_fa || bandFa[band] || band;
+    }
     if (el.topMetrics) el.topMetrics.dataset.band = band;
-    el.disclaimer.textContent = data.disclaimer_fa || data.disclaimer || "";
+    const comps = data.tension_components || {};
+    const bits = [data.disclaimer_fa || data.disclaimer || ""];
+    if (comps.sample_size != null) {
+      bits.push(
+        `نمونه ${comps.sample_size}` +
+          (idxConf != null ? ` · اطمینان شاخص ${idxConf}٪` : "")
+      );
+    }
+    el.disclaimer.textContent = bits.filter(Boolean).join(" · ");
 
     const g = data.graph || {};
     const stats = g.stats || {};

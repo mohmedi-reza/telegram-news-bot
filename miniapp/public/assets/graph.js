@@ -103,9 +103,10 @@
     applyFilters() {
       const { kind, actors, minStrength } = this.filters;
       const actorSet = actors instanceof Set ? actors : null;
+      const kindActive = kind && kind !== "all";
 
       this.edges = this.allEdges.filter((e) => {
-        if (kind !== "all" && e.kind !== kind) return false;
+        if (kindActive && e.kind !== kind) return false;
         if ((e.strength || e.match || 0) < minStrength) return false;
         if (actorSet && actorSet.size > 0) {
           if (!actorSet.has(e.source) && !actorSet.has(e.target)) return false;
@@ -119,15 +120,17 @@
         linked.add(e.target);
       }
 
+      // Kind/strength filters: only countries that appear on matching edges.
+      // Never keep orphan flags from other categories.
       this.nodes = this.allNodes.filter((n) => {
         if (actorSet && actorSet.size > 0 && !actorSet.has(n.id)) return false;
-        if (this.edges.length && !linked.has(n.id)) {
-          return (n.mentions || 0) > 0 && (!actorSet || actorSet.size === 0);
-        }
-        return (n.mentions || 0) > 0 || linked.has(n.id);
+        if (kindActive || minStrength > 0) return linked.has(n.id);
+        if (linked.has(n.id)) return true;
+        return (n.mentions || 0) > 0 && (!actorSet || actorSet.size === 0);
       });
 
-      if (!this.nodes.length) {
+      // Empty board is OK when a stance filter has no matches — don't revive all flags.
+      if (!this.nodes.length && !kindActive && minStrength <= 0) {
         this.nodes = this.allNodes.filter((n) => (n.mentions || 0) > 0);
       }
 

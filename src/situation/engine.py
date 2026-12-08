@@ -25,38 +25,18 @@ from src.situation.relations import (
     score_news_relations,
     stance_to_kind,
 )
+from src.situation.tension import (
+    aggregate_escalation,
+    level_from_tension,
+    score_item_tension,
+    signal_trust,
+)
 
 # Lazy back-compat for modules that still import ACTORS
 def __getattr__(name: str):
     if name == "ACTORS":
         return load_actors_map()
     raise AttributeError(name)
-
-
-ESCALATION_TERMS = [
-    "جنگ",
-    "حمله",
-    "موشک",
-    "پهپاد",
-    "تهاجم",
-    "تنش",
-    "تهدید",
-    "انفجار",
-    "بمباران",
-    "درگیری",
-    "آماده‌باش",
-    "آماده باش",
-    "نفتکش",
-    "تحریم",
-    "بسته شدن",
-    "war",
-    "strike",
-    "missile",
-    "attack",
-    "escalation",
-    "invasion",
-    "airstrike",
-]
 
 
 def _utcnow() -> datetime:
@@ -102,40 +82,18 @@ def _match_actors(text: str, actors: dict[str, dict[str, Any]] | None = None) ->
     return match_actors(text, actors)
 
 
-def _escalation_hits(text: str) -> int:
-    return sum(1 for t in ESCALATION_TERMS if t.lower() in text)
-
-
-def _label_weight(label: str) -> float:
-    return {
-        "verified": 1.0,
-        "likely_true": 0.85,
-        "unverified": 0.55,
-        "opinion": 0.4,
-        "likely_false": 0.25,
-        "false": 0.15,
-    }.get((label or "").lower(), 0.5)
-
-
 def _label_conf(label: str) -> float:
-    return _label_weight(label)
+    return signal_trust(label=label, confidence=70)
 
 
-def _item_tension(row: dict[str, Any], actors: list[str], esc: int) -> float:
-    """0-100 local tension contribution for one analysis."""
-    score = int(row.get("score") or 0)
-    # Conflict-coded news with higher trust raises tension more.
-    base = 35 + (score * 0.25)
-    base *= _label_weight(str(row.get("label") or ""))
-    base += min(25, esc * 4)
-    if "hormuz" in actors:
-        base += 12
-    if {"iran", "usa"}.issubset(actors) or {"iran", "israel"}.issubset(actors):
-        base += 10
-    if len(actors) >= 3:
-        base += 6
-    return max(0.0, min(100.0, base))
-
+def _item_tension(row: dict[str, Any], actors: list[str], text: str | None = None) -> dict[str, Any]:
+    """Per-news tension breakdown (0-100). Truth score is not used as severity."""
+    return score_item_tension(
+        text=text if text is not None else _blob(row),
+        actors=actors,
+        label=str(row.get("label") or ""),
+        confidence=row.get("confidence"),
+    )
 
 def _load_rows(*, days: int = 30) -> list[dict[str, Any]]:
     db = get_db()
@@ -192,14 +150,14 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     actor_count: dict[str, int] = defaultdict(int)
     pair_weight: dict[tuple[str, str], float] = defaultdict(float)
     window_relation_rows: list[dict[str, Any]] = []
-    tensions: list[float] = []
+    window_tension_rows: list[dict[str, Any]] = []
     for row in rows:
         ts = _parse_ts(row.get("created_at"))
         text = _blob(row)
         actors = _match_actors(text, actors_catalog)
-        esc = _escalation_hits(text)
-        tension = _item_tension(row, actors, esc)
-        conf = _label_conf(str(row.get("label") or ""))
+        scored = _item_tension(row, actors, text)
+        tension = float(scored["item_tension"])
+        conf = float(scored["trust"])
         pair_scores = score_news_relations(
             actors=actors,
             text=text,
@@ -218,7 +176,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
 
         in_window = (ts is None) or (ts >= window_start)
         if in_window:
-            tensions.append(tension)
+            window_tension_rows.append(scored)
             for a in actors:
                 actor_heat[a] += tension
                 actor_count[a] += 1
@@ -233,13 +191,22 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "created_at": row.get("created_at"),
                 "label": row.get("label"),
                 "score": row.get("score"),
+                "confidence": row.get("confidence"),
                 "summary_fa": row.get("summary_fa") or row.get("verdict_fa") or "",
                 "post_url": row.get("post_url"),
                 "source_handle": row.get("source_handle"),
                 "image_url": row.get("image_url"),
                 "actors": actors,
-                "escalation_terms": esc,
-                "item_tension": round(tension, 1),
+                "escalation_terms": scored["escalation_terms"],
+                "item_tension": scored["item_tension"],
+                "tension_breakdown": {
+                    "severity": scored["severity"],
+                    "material": scored["material"],
+                    "verbal": scored["verbal"],
+                    "theater": scored["theater"],
+                    "trust": scored["trust"],
+                    "theater_tags": scored["theater_tags"],
+                },
                 "relations": pair_scores,
                 "in_window": in_window,
             }
@@ -248,15 +215,12 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     # Persist who appeared in this window (no double-count on every API hit)
     observe_actors(dict(actor_count))
     pair_stances = aggregate_pair_stances(window_relation_rows)
-
-    if tensions:
-        # Emphasize recent items (first ones are newest)
-        weights = [1.0 / (1 + i * 0.15) for i in range(len(tensions))]
-        wsum = sum(weights) or 1.0
-        escalation_pct = sum(t * w for t, w in zip(tensions, weights)) / wsum
-    else:
-        escalation_pct = 0.0
-
+    escalation = aggregate_escalation(window_tension_rows)
+    escalation_pct = float(escalation["escalation_pct"])
+    band = str(escalation["band"])
+    band_fa = str(escalation["band_fa"])
+    index_confidence = int(escalation["index_confidence"])
+    tension_components = escalation["components"]
     # Only actors that appeared in this window (auto from news)
     actors_out = []
     for aid, count in actor_count.items():
@@ -275,15 +239,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "source": meta.get("source", "seed"),
                 "mentions": count,
                 "heat": round(avg, 1),
-                "level": (
-                    "critical"
-                    if avg >= 70
-                    else "elevated"
-                    if avg >= 50
-                    else "watch"
-                    if avg >= 30
-                    else "calm"
-                ),
+                "level": level_from_tension(avg),
             }
         )
     actors_out.sort(key=lambda x: (-x["heat"], -x["mentions"]))
@@ -326,19 +282,6 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     for e in timeline:
         label_counts[str(e.get("label") or "unknown")] += 1
 
-    if escalation_pct >= 70:
-        band = "critical"
-        band_fa = "جنگ — خبرهای تنش‌زا خیلی زیاد شده"
-    elif escalation_pct >= 45:
-        band = "elevated"
-        band_fa = "تنش — خبرهای تنش‌زا بیشتر از حد عادی است"
-    elif escalation_pct >= 25:
-        band = "watch"
-        band_fa = "عادی — خبرها معمولی‌اند، سیگنال قوی نیست"
-    else:
-        band = "calm"
-        band_fa = "صلح — خبر جنگی جدی دیده نمی‌شود"
-
     hormuz_actor = next((a for a in actors_out if a["id"] == "hormuz"), None)
     hormuz_items = [e for e in timeline if "hormuz" in (e.get("actors") or [])]
     hormuz = {
@@ -364,15 +307,7 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
                 "id": e.get("analysis_id"),
                 "label_fa": (e.get("summary_fa") or "")[:120] or "بدون عنوان",
                 "score": e.get("item_tension", 0),
-                "level": (
-                    "critical"
-                    if e.get("item_tension", 0) >= 70
-                    else "elevated"
-                    if e.get("item_tension", 0) >= 50
-                    else "watch"
-                    if e.get("item_tension", 0) >= 30
-                    else "calm"
-                ),
+                "level": level_from_tension(float(e.get("item_tension") or 0)),
                 "actors_fa": actor_names,
                 "count": 1,
                 "post_url": e.get("post_url"),
@@ -382,22 +317,14 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
 
     timeline_out = []
     for e in timeline:
-        t = e.get("item_tension") or 0
+        t = float(e.get("item_tension") or 0)
         timeline_out.append(
             {
                 **e,
                 "title": (e.get("summary_fa") or "")[:140] or "بدون عنوان",
                 "ts": e.get("created_at"),
                 "telegram_url": e.get("post_url"),
-                "band": (
-                    "critical"
-                    if t >= 70
-                    else "elevated"
-                    if t >= 50
-                    else "watch"
-                    if t >= 30
-                    else "calm"
-                ),
+                "band": level_from_tension(t),
             }
         )
 
@@ -471,19 +398,22 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         "escalation_pct": round(escalation_pct, 1),
         "band": band,
         "band_fa": band_fa,
+        "index_confidence": index_confidence,
+        "tension_components": tension_components,
         "disclaimer": (
-            "این عدد پیش‌بینی قطعی جنگ نیست؛ یک ایندکس تخمینی از روی "
-            "خبرهای راستی‌آزمایی‌شدهٔ Trust News در همین پایگاه‌داده است."
+            "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
+            "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
         ),
         "disclaimer_fa": (
-            "این عدد پیش‌بینی قطعی جنگ نیست؛ یک ایندکس تخمینی از روی "
-            "خبرهای راستی‌آزمایی‌شدهٔ Trust News در همین پایگاه‌داده است."
+            "شاخص تنش = شدت درگیری × اعتماد راستی‌آزمایی؛ "
+            "پیش‌بینی قطعی جنگ نیست و از خبرهای بررسی‌شدهٔ Trust News ساخته می‌شود."
         ),
         "meta": {
             "analyzed": len(timeline),
             "window_days": days,
             "as_of": now.isoformat(),
             "total_loaded": len(rows),
+            "index_confidence": index_confidence,
         },
         "label_counts": dict(label_counts),
         "actors": [
