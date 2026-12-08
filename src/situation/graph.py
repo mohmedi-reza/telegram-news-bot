@@ -8,6 +8,8 @@ from src.situation.actors import load_actors_map
 from src.situation.relations import (
     CONFLICT_MARKERS,
     COOP_MARKERS,
+    SAME_POLITY_PAIRS,
+    THEATER_ACTORS,
     stance_color,
     stance_to_kind,
 )
@@ -76,7 +78,11 @@ def build_neural_graph(
     for idx, item in enumerate(enriched):
         if not item.get("in_window"):
             continue
-        actors = [a for a in (item.get("actors") or []) if a in actors_meta]
+        actors = [
+            a
+            for a in (item.get("actors") or [])
+            if a in actors_meta and a not in THEATER_ACTORS
+        ]
         if not actors:
             continue
         aid = int(item.get("analysis_id") or 0)
@@ -107,24 +113,23 @@ def build_neural_graph(
             continue
         for i, a in enumerate(actors):
             for b in actors[i + 1 :]:
+                if frozenset({a, b}) in SAME_POLITY_PAIRS:
+                    continue
                 pair = _pair_key(a, b)
                 rel = rel_by_pair.get(pair) or {}
-                pair_pol = float(rel.get("polarity") if rel else pol)
-                pair_tension = float(rel.get("tension") if rel else tension)
+                # Prefer bilateral scorer polarity; never invent conflict from raw text alone
+                if rel:
+                    pair_pol = float(rel.get("polarity") or 0)
+                    pair_tension = float(rel.get("tension") or tension)
+                else:
+                    pair_pol = 0.0
+                    pair_tension = float(tension)
                 raw_w[pair] += pulse
                 polarity_acc[pair] += pair_pol * pulse
                 conf_acc[pair] += conf * pulse
                 if aid:
                     event_ids[pair].append(aid)
-                syn_stance = rel.get("stance") or (
-                    "negative"
-                    if pair_pol < -0.15
-                    else "positive"
-                    if pair_pol > 0.15
-                    else "mixed"
-                    if abs(pair_pol) >= 0.05
-                    else "neutral"
-                )
+                syn_stance = rel.get("stance") or "neutral"
                 synapses.append(
                     {
                         "a": pair[0],
@@ -164,8 +169,29 @@ def build_neural_graph(
     edges_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _apply_stance(edge: dict[str, Any], pair: tuple[str, str]) -> None:
+        mode = edge.get("mode") or "direct"
+        events = int(edge.get("events") or 0)
         agg = stances.get(pair)
+        # Inferred field/bridge with no shared news must stay neutral gray
+        if mode != "direct" and events <= 0 and not agg:
+            edge["stance"] = "neutral"
+            edge["color"] = "neutral"
+            edge["kind"] = "neutral"
+            edge["relation_score"] = 0.0
+            edge["tension"] = 0.0
+            edge["polarity"] = 0.0
+            edge["inferred"] = True
+            return
         if not agg:
+            if mode != "direct":
+                edge["stance"] = "neutral"
+                edge["color"] = "neutral"
+                edge["kind"] = "neutral"
+                edge["relation_score"] = 0.0
+                edge["tension"] = 0.0
+                edge["polarity"] = 0.0
+                edge["inferred"] = True
+                return
             kind = edge.get("kind") or "neutral"
             edge["stance"] = {
                 "conflict": "negative",
@@ -184,6 +210,8 @@ def build_neural_graph(
         edge["tension"] = agg["tension"]
         edge["polarity"] = agg["polarity"]
         edge["events"] = max(edge.get("events") or 0, agg.get("events") or 0)
+        edge["n_pos"] = agg.get("n_pos")
+        edge["n_neg"] = agg.get("n_neg")
         ids = list(agg.get("analysis_ids") or [])
         if ids:
             prev = list(edge.get("analysis_ids") or [])
@@ -303,18 +331,27 @@ def build_neural_graph(
 
     edges = list(edges_by_pair.values())
 
-    # Orient every edge: hotter / more-mentioned actor → other (فشار/توجه)
+    # Direction: only conflict/mixed with evidence get an arrow.
+    # Cooperation / neutral stay undirected (alphabetical endpoints).
     for e in edges:
         a, b = e["source"], e["target"]
-        score_a = actor_heat_avg(a) * 0.7 + actor_count.get(a, 0) * 3.0
-        score_b = actor_heat_avg(b) * 0.7 + actor_count.get(b, 0) * 3.0
-        if score_b > score_a:
-            a, b = b, a
+        stance = e.get("stance") or "neutral"
+        mode = e.get("mode") or "direct"
+        events = int(e.get("events") or 0)
+        if stance in {"negative", "mixed"} and mode == "direct" and events > 0:
+            score_a = actor_heat_avg(a) * 0.7 + actor_count.get(a, 0) * 3.0
+            score_b = actor_heat_avg(b) * 0.7 + actor_count.get(b, 0) * 3.0
+            # Hotter / more-mentioned actor as pressure source (weak prior)
+            if score_b > score_a:
+                a, b = b, a
+            e["directed"] = True
+        else:
+            a, b = sorted((a, b))
+            e["directed"] = False
         e["source"] = a
         e["target"] = b
         e["source_fa"] = actors_meta[a]["title_fa"]
         e["target_fa"] = actors_meta[b]["title_fa"]
-        e["directed"] = True
 
     if edges:
         mx = max(e["match"] for e in edges) or 1.0

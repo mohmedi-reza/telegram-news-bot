@@ -61,33 +61,37 @@ def _a(
 
 SEED_ACTORS: list[dict[str, Any]] = [
     # Core Gulf / West Asia
-    _a("iran", "ایران", "Iran", "ir", "🇮🇷", ["ایران", "تهران", "سپاه", "رضایی", "iran", "tehran", "irgc"], region="gulf"),
+    _a("iran", "ایران", "Iran", "ir", "🇮🇷", ["ایران", "تهران", "سپاه", "ایرانی", "پاسداران", "محسن رضایی", "iran", "tehran", "irgc", "iranian"], region="gulf"),
     _a("saudi", "عربستان", "Saudi Arabia", "sa", "🇸🇦", ["عربستان", "سعودی", "ریاض", "saudi", "riyadh"], region="gulf"),
     _a("uae", "امارات", "UAE", "ae", "🇦🇪", ["امارات", "ابوظبی", "دبی", "uae", "emirates", "abu dhabi", "dubai"], region="gulf"),
-    _a("qatar", "قطر", "Qatar", "qa", "🇶🇦", ["قطر", "دوحه", "qatar", "doha"], region="gulf"),
+    # Avoid bare «قطر» (also means diameter / caliber) — require Doha or Latin
+    _a("qatar", "قطر", "Qatar", "qa", "🇶🇦", ["کشور قطر", "دولت قطر", "دوحه", "qatar", "doha"], region="gulf"),
     _a("iraq", "عراق", "Iraq", "iq", "🇮🇶", ["عراق", "بغداد", "حشد", "iraq", "baghdad", "pmf"], region="gulf"),
     _a("kuwait", "کویت", "Kuwait", "kw", "🇰🇼", ["کویت", "kuwait"], region="gulf"),
     _a("bahrain", "بحرین", "Bahrain", "bh", "🇧🇭", ["بحرین", "bahrain"], region="gulf"),
-    _a("oman", "عمان", "Oman", "om", "🇴🇲", ["عمان", "مسقط", "oman", "muscat"], region="gulf"),
+    # Avoid «دریای عمان» false hit — require Muscat / Sultanate / Latin
+    _a("oman", "عمان", "Oman", "om", "🇴🇲", ["سلطنت عمان", "مسقط", "کشور عمان", "oman", "muscat"], region="gulf"),
     _a("yemen", "یمن", "Yemen", "ye", "🇾🇪", ["یمن", "صنعاء", "yemen", "sanaa", "sana'a"], region="gulf"),
     _a("houthis", "حوثی‌ها", "Houthis", "ye", "🇾🇪", ["حوثی", "حوثی‌ها", "انصارالله", "houthis", "houthi", "ansarallah"], kind="nonstate", region="gulf"),
     _a("hormuz", "تنگه هرمز", "Strait of Hormuz", "hormuz", "⚓", ["تنگه هرمز", "هرمز", "خلیج فارس", "strait of hormuz", "hormuz", "persian gulf"], kind="theater", region="gulf"),
     # Levant
-    _a("israel", "اسرائیل", "Israel", "il", "🇮🇱", ["اسرائیل", "تل‌آویو", "تل اویو", "israel", "tel aviv", "idf"], region="levant"),
-    _a("palestine", "فلسطین", "Palestine", "ps", "🇵🇸", ["فلسطین", "غزه", "رفح", "palestine", "gaza", "hamas", "حماس"], region="levant"),
-    _a("lebanon", "لبنان", "Lebanon", "lb", "🇱🇧", ["لبنان", "بیروت", "حزب‌الله", "حزب الله", "lebanon", "beirut", "hezbollah"], region="levant"),
+    _a("israel", "اسرائیل", "Israel", "il", "🇮🇱", ["اسرائیل", "اسرائیلی", "تل‌آویو", "تل اویو", "نتانیاهو", "israel", "israeli", "tel aviv", "idf", "netanyahu"], region="levant"),
+    _a("palestine", "فلسطین", "Palestine", "ps", "🇵🇸", ["فلسطین", "غزه", "رفح", "palestine", "gaza", "palestinian"], region="levant"),
+    _a("hamas", "حماس", "Hamas", "ps", "🇵🇸", ["حماس", "hamas"], kind="nonstate", region="levant"),
+    _a("lebanon", "لبنان", "Lebanon", "lb", "🇱🇧", ["لبنان", "بیروت", "lebanon", "beirut"], region="levant"),
+    _a("hezbollah", "حزب‌الله", "Hezbollah", "lb", "🇱🇧", ["حزب‌الله", "حزب الله", "hezbollah"], kind="nonstate", region="levant"),
     _a("syria", "سوریه", "Syria", "sy", "🇸🇾", ["سوریه", "دمشق", "syria", "damascus"], region="levant"),
     _a("jordan", "اردن", "Jordan", "jo", "🇯🇴", ["اردن", "عمان اردن", "jordan", "amman"], region="levant"),
     # West
-    _a("usa", "آمریکا", "United States", "us", "🇺🇸", ["آمریکا", "ایالات متحده", "واشنگتن", "آمریکایی", "usa", "united states", "washington", "pentagon", "trump", "بنتاگون", "white house"], region="west"),
+    _a("usa", "آمریکا", "United States", "us", "🇺🇸", ["آمریکا", "ایالات متحده", "واشنگتن", "آمریکایی", "ترامپ", "سنتکام", "usa", "united states", "washington", "pentagon", "trump", "بنتاگون", "white house", "centcom"], region="west"),
     _a("uk", "بریتانیا", "United Kingdom", "gb", "🇬🇧", ["بریتانیا", "انگلیس", "لندن", "britain", "united kingdom", "london", "uk government"], region="west"),
     _a("france", "فرانسه", "France", "fr", "🇫🇷", ["فرانسه", "پاریس", "france", "paris", "macron"], region="europe"),
     _a("germany", "آلمان", "Germany", "de", "🇩🇪", ["آلمان", "برلین", "germany", "berlin", "scholz"], region="europe"),
     _a("nato", "ناتو", "NATO", "nato", "🟦", ["ناتو", "nato", "north atlantic"], kind="nonstate", region="west"),
     _a("eu", "اتحادیه اروپا", "European Union", "eu", "🇪🇺", ["اتحادیه اروپا", "european union", "brussels"], kind="nonstate", region="europe"),
     # East / Eurasia
-    _a("russia", "روسیه", "Russia", "ru", "🇷🇺", ["روسیه", "مسکو", "پوتین", "russia", "moscow", "putin", "کرملین", "kremlin"], region="east"),
-    _a("china", "چین", "China", "cn", "🇨🇳", ["چین", "پکن", "china", "beijing", "xi jinping"], region="east"),
+    _a("russia", "روسیه", "Russia", "ru", "🇷🇺", ["روسیه", "روسی", "مسکو", "پوتین", "russia", "russian", "moscow", "putin", "کرملین", "kremlin"], region="east"),
+    _a("china", "چین", "China", "cn", "🇨🇳", ["چین", "چینی", "پکن", "china", "chinese", "beijing", "xi jinping"], region="east"),
     _a("north_korea", "کره شمالی", "North Korea", "kp", "🇰🇵", ["کره شمالی", "پیونگ‌یانگ", "north korea", "pyongyang", "kim jong"], region="east"),
     _a("south_korea", "کره جنوبی", "South Korea", "kr", "🇰🇷", ["کره جنوبی", "south korea", "seoul"], region="east"),
     _a("japan", "ژاپن", "Japan", "jp", "🇯🇵", ["ژاپن", "توکیو", "japan", "tokyo"], region="east"),
@@ -96,8 +100,8 @@ SEED_ACTORS: list[dict[str, Any]] = [
     _a("india", "هند", "India", "in", "🇮🇳", ["هندوستان", "دهلی نو", "دهلی‌نو", "india", "new delhi", "modi"], region="south"),
     _a("afghanistan", "افغانستان", "Afghanistan", "af", "🇦🇫", ["افغانستان", "کابل", "طالبان", "afghanistan", "kabul", "taliban"], region="south"),
     _a("turkey", "ترکیه", "Turkey", "tr", "🇹🇷", ["ترکیه", "آنکارا", "اردوغان", "turkey", "türkiye", "ankara", "erdogan"], region="levant"),
-    # Europe conflict theater
-    _a("ukraine", "اوکراین", "Ukraine", "ua", "🇺🇦", ["اوکراین", "کی‌یف", "کیف", "ukraine", "kyiv", "kiev", "zelensky", "زلنسکی"], region="europe"),
+    # Europe conflict theater — drop bare «کیف» (also wallet/bag)
+    _a("ukraine", "اوکراین", "Ukraine", "ua", "🇺🇦", ["اوکراین", "اوکراینی", "کی‌یف", "ukraine", "ukrainian", "kyiv", "kiev", "zelensky", "زلنسکی"], region="europe"),
     _a("poland", "لهستان", "Poland", "pl", "🇵🇱", ["لهستان", "ورشو", "poland", "warsaw"], region="europe"),
     _a("belarus", "بلاروس", "Belarus", "by", "🇧🇾", ["بلاروس", "مینسک", "belarus", "minsk"], region="europe"),
     # Africa / other frequent
@@ -233,14 +237,42 @@ def _alias_in_text(text: str, needle: str) -> bool:
     )
 
 
+# Contexts that look like an alias but are not the country
+_FALSE_CONTEXT = (
+    (re.compile(r"دریای\s*عمان"), "oman"),
+    (re.compile(r"خلیج\s*عمان"), "oman"),
+    (re.compile(r"قطر\s*\d"), "qatar"),  # caliber e.g. قطر ۷۰
+    (re.compile(r"قطر\s*راکت"), "qatar"),
+    (re.compile(r"کیف\s*پول"), "ukraine"),
+    (re.compile(r"کیف\s*دستی"), "ukraine"),
+)
+
+
 def match_actors(text: str, actors: dict[str, dict[str, Any]] | None = None) -> list[str]:
     """Return actor ids mentioned in text (stable order by seed then id)."""
     catalog = actors or load_actors_map()
     t = (text or "").lower()
     if not t.strip():
         return []
+    blocked = {aid for rx, aid in _FALSE_CONTEXT if rx.search(t)}
+    # If Oman only appears inside «دریای عمان» / Gulf of Oman, skip
+    if "oman" in blocked and not any(
+        x in t for x in ("مسقط", "سلطنت عمان", "کشور عمان", "oman", "muscat")
+    ):
+        pass  # keep blocked
+    elif "oman" in blocked:
+        blocked.discard("oman")
     hits: list[str] = []
     for aid, meta in catalog.items():
+        if aid in blocked:
+            # Allow if a strong unambiguous alias still matches
+            strong = {
+                "qatar": ("دوحه", "qatar", "doha", "کشور قطر", "دولت قطر"),
+                "oman": ("مسقط", "oman", "muscat", "سلطنت عمان", "کشور عمان"),
+                "ukraine": ("اوکراین", "ukraine", "kyiv", "kiev", "زلنسکی", "zelensky", "کی‌یف"),
+            }.get(aid, ())
+            if not any(_alias_in_text(t, s) for s in strong):
+                continue
         aliases = meta.get("aliases") or meta.get("keywords") or []
         for alias in aliases:
             if _alias_in_text(t, str(alias)):

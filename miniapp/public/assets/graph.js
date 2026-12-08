@@ -138,10 +138,11 @@
             "curve-style": "bezier",
             "line-color": "data(color)",
             "target-arrow-color": "data(color)",
-            "target-arrow-shape": "triangle",
+            "target-arrow-shape": "data(arrow)",
             "arrow-scale": 0.85,
             opacity: 0.88,
             "line-cap": "round",
+            "line-style": "data(lineStyle)",
             "z-index": 5,
           },
         },
@@ -365,6 +366,8 @@
         const kind = e.kind && COLORS[e.kind] ? e.kind : kindOf(e);
         const power = edgePower(e);
         const width = 1.4 + Math.min(6.5, power / 18);
+        const directed = Boolean(e.directed) && kind === "conflict";
+        const inferred = e.mode && e.mode !== "direct" && !(e.events > 0);
         elements.push({
           group: "edges",
           data: {
@@ -375,6 +378,8 @@
             width,
             kind,
             strength: power,
+            arrow: directed ? "triangle" : "none",
+            lineStyle: inferred ? "dashed" : "solid",
             payload: e,
           },
         });

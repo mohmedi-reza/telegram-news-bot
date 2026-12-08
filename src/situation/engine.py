@@ -195,7 +195,11 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
     # Load a small buffer beyond the window for TZ/boundary safety, then filter exactly.
     rows = _load_rows(days=days + 1)
     now = _utcnow()
-    window_start = now - timedelta(days=days)
+    # Inclusive calendar day: "7 روز" = from 00:00 UTC of the day N days ago,
+    # not a rolling timestamp that drops same-morning news a few hours early.
+    window_start = (now - timedelta(days=days)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
 
     enriched = []
     actor_heat: dict[str, float] = defaultdict(float)
@@ -208,15 +212,21 @@ def build_situation_report(*, days: int = 14) -> dict[str, Any]:
         ts = _parse_ts(row.get("created_at"))
         full_text = _blob(row)
         claim_text = _claim_blob(row)
-        actors = _match_actors(full_text, actors_catalog)
+        # Prefer claim/summary actors for bilateral scoring; full blob only fills gaps
+        claim_actors = _match_actors(claim_text, actors_catalog)
+        blob_actors = _match_actors(full_text, actors_catalog)
+        actors = claim_actors or blob_actors
+        # If claim found some, keep only claim actors for pair scores (avoid evidence-only noise)
+        score_actors = claim_actors if claim_actors else blob_actors
         scored = _item_tension(row, actors, claim_text)
         tension = float(scored["item_tension"])
         conf = float(scored["trust"])
         pair_scores = score_news_relations(
-            actors=actors,
+            actors=score_actors,
             text=claim_text,
             item_tension=tension,
             label_conf=conf,
+            label=str(row.get("label") or ""),
         )
         # Persist bilateral scores on the news schema
         try:

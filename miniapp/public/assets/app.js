@@ -287,7 +287,9 @@
     const bFa = edge.target_fa || edge.target || "—";
     const k = edge.kind || "entangled";
     const stance = edge.stance || "";
-    el.edgeSheetPair.textContent = `${aFa} ↔ ${bFa}`;
+    const arrow =
+      edge.directed && (k === "conflict" || stance === "negative") ? "→" : "↔";
+    el.edgeSheetPair.textContent = `${aFa} ${arrow} ${bFa}`;
     el.edgeSheetKind.textContent = kindFa[k] || stanceFa[stance] || "رابطه";
     el.edgeSheetKind.dataset.kind = k;
     const bits = [];
@@ -904,10 +906,10 @@
           return `
           <button type="button" class="match-row match-row-btn" data-edge-idx="${i}">
             <div>
-              <div class="match-pair">${flagHtml(a)} ${esc(a.label || m.source_fa)} <span style="opacity:.55">→</span> ${flagHtml(b)} ${esc(b.label || m.target_fa)}</div>
+              <div class="match-pair">${flagHtml(a)} ${esc(a.label || m.source_fa)} <span style="opacity:.55">${m.directed ? "→" : "↔"}</span> ${flagHtml(b)} ${esc(b.label || m.target_fa)}</div>
               <div class="match-meta">
                 <span class="pill ${m.kind || "entangled"}">${stance}</span>
-                <span>امتیاز ${relScore > 0 ? "+" : ""}${relScore}</span>
+                ${m.mode !== "direct" && !(m.events > 0) ? `<span>استنباطی</span>` : `<span>امتیاز ${relScore > 0 ? "+" : ""}${relScore}</span>`}
                 <span>تنش ${tension}</span>
                 <span>${mode}</span>
                 <span class="match-open">تایم‌لاین خبری</span>
