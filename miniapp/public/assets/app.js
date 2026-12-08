@@ -84,13 +84,6 @@
 
   const graph = new window.TrustNeuralGraph(document.getElementById("neural"));
 
-  const VIEW_TITLES = {
-    status: "وضعیت",
-    graph: "گراف",
-    relations: "روابط",
-    timeline: "تایم‌لاین",
-  };
-
   const el = {
     topMetrics: document.getElementById("topMetrics"),
     tmStatus: document.getElementById("tmStatus"),
@@ -113,7 +106,7 @@
     actorLegend: document.getElementById("actorLegend"),
     minStrength: document.getElementById("minStrength"),
     minStrengthVal: document.getElementById("minStrengthVal"),
-    viewTitle: document.getElementById("viewTitle"),
+    activeFilters: document.getElementById("activeFilters"),
     dock: document.getElementById("dock"),
   };
 
@@ -129,7 +122,6 @@
         btn.classList.toggle("active", btn.dataset.view === name);
       }
     }
-    if (el.viewTitle) el.viewTitle.textContent = VIEW_TITLES[name] || name;
     if (name === "graph") {
       requestAnimationFrame(() => {
         try {
@@ -203,11 +195,72 @@
     refreshGraph();
   });
 
+  function syncStrengthChrome() {
+    if (!el.minStrengthVal) return;
+    const active = minStrength > 0;
+    el.minStrengthVal.textContent = active ? `≥ ${minStrength}` : "همه";
+    el.minStrengthVal.classList.toggle("is-active", active);
+    if (el.minStrength) {
+      const min = Number(el.minStrength.min) || 0;
+      const max = Number(el.minStrength.max) || 100;
+      const pct = max === min ? 0 : ((minStrength - min) / (max - min)) * 100;
+      el.minStrength.style.setProperty("--pct", `${pct}%`);
+    }
+  }
+
+  function renderActiveFilters() {
+    if (!el.activeFilters) return;
+    const chips = [];
+    if (kind !== "all") {
+      chips.push(
+        `<button type="button" class="filter-chip" data-clear="kind">${esc(
+          kindFa[kind] || kind
+        )}<span class="x" aria-hidden="true">×</span></button>`
+      );
+    }
+    if (minStrength > 0) {
+      chips.push(
+        `<button type="button" class="filter-chip" data-clear="strength">قدرت ≥ ${minStrength}<span class="x" aria-hidden="true">×</span></button>`
+      );
+    }
+    if (actorOff.size > 0) {
+      chips.push(
+        `<button type="button" class="filter-chip" data-clear="actors">${actorOff.size} کشور مخفی<span class="x" aria-hidden="true">×</span></button>`
+      );
+    }
+    el.activeFilters.hidden = chips.length === 0;
+    el.activeFilters.innerHTML = chips.join("");
+  }
+
   el.minStrength.addEventListener("input", () => {
     minStrength = Number(el.minStrength.value);
-    el.minStrengthVal.textContent = String(minStrength);
+    syncStrengthChrome();
     refreshGraph();
   });
+
+  if (el.activeFilters) {
+    el.activeFilters.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-clear]");
+      if (!btn) return;
+      const what = btn.dataset.clear;
+      if (what === "kind") {
+        kind = "all";
+        for (const b of document.querySelectorAll("#kindFilters button")) {
+          b.classList.toggle("active", b.dataset.kind === "all");
+        }
+      } else if (what === "strength") {
+        minStrength = 0;
+        if (el.minStrength) el.minStrength.value = "0";
+        syncStrengthChrome();
+      } else if (what === "actors") {
+        actorOff.clear();
+        saveActorLayout();
+      }
+      refreshGraph();
+    });
+  }
+
+  syncStrengthChrome();
 
   function authHeaders() {
     const h = {};
@@ -319,13 +372,20 @@
     });
     graph.applyFilters();
     const stats = rawData.graph.stats || {};
+    const allNodes = (rawData.graph.nodes || []).filter((n) => (n.mentions || 0) > 0);
+    const allEdges = rawData.graph.edges || [];
     if (el.graphHint) {
-      const kindLabel = kind === "all" ? "" : ` · ${kindFa[kind] || kind}`;
-      el.graphHint.textContent = `${graph.nodes.length} کشور · ${graph.edges.length} رابطه${kindLabel}`;
+      const filtered =
+        kind !== "all" || minStrength > 0 || actorOff.size > 0;
+      el.graphHint.textContent = filtered
+        ? `${graph.nodes.length} از ${allNodes.length} کشور · ${graph.edges.length} از ${allEdges.length} رابطه`
+        : `${graph.nodes.length} کشور · ${graph.edges.length} رابطه`;
     }
     if (el.synapseChip) {
       el.synapseChip.textContent = `${stats.synapses || 0} سیناپس`;
     }
+    syncStrengthChrome();
+    renderActiveFilters();
     renderActorToggles(candidates);
     renderMatches(rawData);
   }

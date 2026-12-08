@@ -70,31 +70,6 @@ body {
   padding-bottom: 4px;
 }
 
-.brand-block {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.brand {
-  margin: 0;
-  font-family: var(--display);
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent);
-  font-weight: 700;
-  line-height: 1.2;
-}
-
-.topbar h1 {
-  margin: 0;
-  font-size: 1.55rem;
-  line-height: 1.15;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
 .top-metrics {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
@@ -387,29 +362,195 @@ body {
 }
 .toolbar-row .filters { width: 100%; }
 .toolbar-row.meta {
+  display: block;
+}
+
+.strength-card {
+  width: 100%;
+  padding: 12px 14px 10px;
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.04),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  display: grid;
+  gap: 8px;
+}
+/* Range itself stays LTR (weak→strong), like iOS; chrome above stays RTL. */
+.strength-card .strength-range,
+.strength-card .strength-ends {
+  direction: ltr;
+}
+.strength-head {
+  direction: rtl;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
-
-.strength {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 8px;
-  min-height: var(--control-h);
-  color: var(--muted);
-  font-size: 0.76rem;
-  flex: 1;
+.strength-label {
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
-.strength input {
+.strength-value {
+  min-width: 48px;
+  text-align: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.12);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.strength-value.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Apple-style continuous slider */
+.strength-range {
+  --pct: 0%;
+  -webkit-appearance: none;
+  appearance: none;
   width: 100%;
-  accent-color: var(--accent);
+  height: 28px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.strength-range:focus {
+  outline: none;
+}
+.strength-range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 4px rgba(0, 122, 255, 0.22),
+    0 1px 3px rgba(0, 0, 0, 0.18),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+.strength-range:focus-visible::-moz-range-thumb {
+  box-shadow:
+    0 0 0 4px rgba(0, 122, 255, 0.22),
+    0 1px 3px rgba(0, 0, 0, 0.18),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
 }
 
-.graph-status {
-  margin: 0;
+.strength-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--pct),
+    rgba(120, 120, 128, 0.22) var(--pct),
+    rgba(120, 120, 128, 0.22) 100%
+  );
+}
+.strength-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -12px;
+  border-radius: 50%;
+  border: 0;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.18),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  transition: transform 0.12s ease;
+}
+.strength-range:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+
+.strength-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.22);
+  border: 0;
+}
+.strength-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.strength-range::-moz-range-thumb {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.18),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08);
+}
+
+.strength-ends {
+  display: flex;
+  justify-content: space-between;
   color: var(--muted);
-  font-size: 0.74rem;
+  font-size: 0.62rem;
+  font-weight: 500;
+  padding: 0 2px;
+}
+
+.active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.active-filters[hidden] { display: none; }
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 6px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--accent-soft, rgba(0, 122, 255, 0.12));
+  color: var(--accent, #007aff);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.filter-chip .x {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 122, 255, 0.16);
+  font-size: 0.68rem;
+  line-height: 1;
+}
+
+.graph-stats {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  margin: 0;
+  max-width: min(62%, 260px);
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  direction: rtl;
+  text-align: center;
 }
 
 .graph-board {
@@ -848,11 +989,6 @@ body {
     --gap: 14px;
   }
 
-  .topbar {
-    grid-template-columns: minmax(160px, 1fr) auto;
-    align-items: center;
-  }
-  .top-metrics { grid-column: 1 / -1; }
   .window-switch {
     width: auto;
     justify-self: end;
@@ -884,11 +1020,7 @@ body {
 }
 
 @media (min-width: 980px) {
-  .topbar {
-    grid-template-columns: minmax(160px, 1fr) auto auto;
-  }
   .top-metrics {
-    grid-column: auto;
     grid-template-columns: minmax(140px, 1.4fr) repeat(2, minmax(72px, 1fr));
   }
 
@@ -898,21 +1030,17 @@ body {
     align-items: center;
     gap: 8px;
   }
-  .toolbar-row,
-  .toolbar-row.meta { display: contents; }
+  .toolbar-row { display: contents; }
+  .toolbar-row.meta {
+    display: block;
+    flex: 1 1 220px;
+    min-width: 200px;
+  }
   .window-switch,
   .filters {
     width: auto;
     max-width: 100%;
   }
   .filters button { flex: 0 0 auto; }
-  .strength {
-    display: inline-flex;
-    width: auto;
-  }
-  .strength input { width: 110px; }
-  .graph-status {
-    white-space: nowrap;
-    margin-inline-start: auto;
-  }
+  .strength-card { max-width: 320px; }
 }

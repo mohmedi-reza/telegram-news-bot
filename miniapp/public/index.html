@@ -10,15 +10,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./assets/app.css?v=cyto2" />
+  <link rel="stylesheet" href="./assets/app.css?v=nobrand1" />
 </head>
 <body>
   <div class="app">
     <header class="topbar">
-      <div class="brand-block">
-        <p class="brand">Trust News</p>
-        <h1 id="viewTitle">وضعیت</h1>
-      </div>
       <div class="top-metrics" id="topMetrics" data-band="watch">
         <div class="tm tm-status" id="tmStatus" data-band="watch">
           <div class="tm-ico" aria-hidden="true">
@@ -102,13 +98,28 @@
               </div>
             </div>
             <div class="toolbar-row meta">
-              <label class="strength">
-                حداقل قدرت
-                <input type="range" id="minStrength" min="0" max="80" value="0" step="5" />
-                <span id="minStrengthVal">0</span>
-              </label>
-              <p class="graph-status" id="graphHint">…</p>
+              <div class="strength-card">
+                <div class="strength-head">
+                  <span class="strength-label">آستانه قدرت رابطه</span>
+                  <span class="strength-value" id="minStrengthVal">همه</span>
+                </div>
+                <input
+                  type="range"
+                  id="minStrength"
+                  class="strength-range"
+                  min="0"
+                  max="80"
+                  value="0"
+                  step="5"
+                  aria-label="آستانه قدرت رابطه"
+                />
+                <div class="strength-ends" aria-hidden="true">
+                  <span>ضعیف</span>
+                  <span>قوی</span>
+                </div>
+              </div>
             </div>
+            <div class="active-filters" id="activeFilters" hidden></div>
           </div>
 
           <div class="graph-board">
@@ -121,6 +132,7 @@
                 <span class="lg entangled"><i class="dot" aria-hidden="true"></i>دوپهلو</span>
                 <span class="lg neutral"><i class="dot" aria-hidden="true"></i>بی‌طرف</span>
               </div>
+              <p class="graph-stats" id="graphHint">…</p>
               <p class="graph-tip">برای فوکوس روی یک کشور ضربه بزن · برای ریست روی فضای خالی</p>
             </div>
           </div>
@@ -193,7 +205,7 @@
 
   <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
-  <script src="./assets/graph.js?v=cyto2"></script>
-  <script src="./assets/app.js?v=cyto2"></script>
+  <script src="./assets/graph.js?v=nobrand1"></script>
+  <script src="./assets/app.js?v=nobrand1"></script>
 </body>
 </html>
