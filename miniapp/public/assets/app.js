@@ -1007,6 +1007,15 @@
     if (/^seleucid ruler$/i.test(String(r.position_fa || "").trim())) {
       role = "شاه سلوکی";
     }
+    if (/^timurid sultan$/i.test(String(r.position_fa || "").trim())) {
+      role = "سلطان تیموری";
+    }
+    if (/^(amir|emir)(\b|$)/i.test(String(r.position_fa || "").trim())) {
+      role = role.replace(/^amir$/i, "امیر").replace(/^emir$/i, "امیر");
+    }
+    if (/^khan$/i.test(String(r.position_fa || "").trim())) {
+      role = "خان";
+    }
     return role || "حاکم";
   }
 
@@ -1180,6 +1189,7 @@
       [/خوارزم|khwarazm/i, ["خوارزم", "khwarazm"]],
       [/سامان|samanid/i, ["سامان", "saman"]],
       [/بویه|buyid/i, ["بویه", "buyid"]],
+      [/ایلخان|ilkhan/i, ["ایلخان", "ilkhan"]],
       [/جمهوری\s*اسلامی|islamic republic/i, ["اسلامی", "خمینی", "خامن"]],
     ];
     for (const [re, toks] of rules) {
@@ -1557,7 +1567,7 @@
   }
 
   function isHeadRole(role) {
-    return /شاهنشاه|پادشاه\s*بزرگ|شاه|پادشاه|امپراتور|رهبر|رئیس.?جمهور|سلطان|خلیفه|ملکه|تزار|ولیعهد/i.test(
+    return /شاهنشاه|پادشاه\s*بزرگ|شاه|پادشاه|امپراتور|رهبر|رئیس.?جمهور|سلطان|خلیفه|امیر|خان|ایلخان|ملکه|تزار|ولیعهد|amir|emir|khan/i.test(
       String(role || "")
     );
   }

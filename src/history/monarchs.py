@@ -22,10 +22,14 @@ COUNTRY_DYNASTIES: dict[str, list[str]] = {
     "IR": [
         "Q13527812",  # Achaemenid dynasty
         "Q705904",  # Seleucid dynasty
+        "Q12818551",  # Arsacid dynasty of Parthia
         "Q15955102",  # Sasanian dynasty
+        "Q486181",  # Samanid dynasty
+        "Q273874",  # Buyid dynasty
         "Q3708255",  # Seljuk dynasty
         "Q486918",  # Anushtegin / Khwarazmian
-        "Q178771",  # Timurid dynasty
+        "Q178084",  # Ilkhanate (entity; some rulers linked via P53/P39)
+        "Q20737645",  # Timurid dynasty
         "Q161205",  # Safavid dynasty
         "Q388739",  # Afsharid dynasty
         "Q97629053",  # Zand dynasty
@@ -53,6 +57,13 @@ COUNTRY_MONARCH_LISTS: dict[str, list[dict[str, Any]]] = {
         },
         {
             "lang": "fa",
+            "title": "فهرست شاهان ایلام",
+            "bce": True,
+            "position_fa": "شاه",
+            "dynasty_fa": "ایلام",
+        },
+        {
+            "lang": "fa",
             "title": "فهرست شاهان سلوکی",
             "bce": True,
             "position_fa": "شاه",
@@ -61,7 +72,7 @@ COUNTRY_MONARCH_LISTS: dict[str, list[dict[str, Any]]] = {
         {
             "lang": "fa",
             "title": "فهرست شاهان اشکانی",
-            "bce": False,
+            "bce": True,
             "position_fa": "شاه",
             "dynasty_fa": "اشکانیان",
         },
@@ -71,6 +82,20 @@ COUNTRY_MONARCH_LISTS: dict[str, list[dict[str, Any]]] = {
             "bce": False,
             "position_fa": "شاهنشاه",
             "dynasty_fa": "خاندان ساسان",
+        },
+        {
+            "lang": "en",
+            "title": "List of Samanid amirs",
+            "bce": False,
+            "position_fa": "امیر",
+            "dynasty_fa": "سامانیان",
+        },
+        {
+            "lang": "en",
+            "title": "Ilkhanate",
+            "bce": False,
+            "position_fa": "ایلخان",
+            "dynasty_fa": "ایلخانان",
         },
         {
             "lang": "fa",
@@ -90,12 +115,17 @@ COUNTRY_MONARCH_LISTS: dict[str, list[dict[str, Any]]] = {
 }
 
 _HEAD_OFFICE = re.compile(
-    r"(شاهنشاه|پادشاه بزرگ|پادشاه|شاه|سلطان|امپراتوری?|خلیفه|رهبر|"
+    r"(شاهنشاه|پادشاه بزرگ|پادشاه|شاه|سلطان|امپراتوری?|خلیفه|رهبر|امیر|خان|"
     r"رئیس.?جمهور|تزار|ملکه|ولیعهد|king of kings|great king|shah|sultan|"
-    r"emperor|pharaoh|seleucid ruler|\bruler\b|\bking\b|basileus)",
+    r"emperor|pharaoh|seleucid ruler|timurid sultan|\bruler\b|\bking\b|"
+    r"basileus|\bemir\b|\bamir\b|\bkhan\b|ilkhan|padishah)",
     re.I,
 )
-_SKIP_OFFICE = re.compile(r"(فرعون|شهبانو|ملکه همسر|ملکه ایران|ولیعهد|consort)", re.I)
+_SKIP_OFFICE = re.compile(
+    r"(فرعون|شهبانو|ملکه همسر|ملکه ایران|ولیعهد|consort|queen consort|"
+    r"padshah begum|governor|mughal emperor)",
+    re.I,
+)
 
 
 def _ascii_digits(s: str) -> str:
@@ -167,14 +197,7 @@ def _fill_open_ends(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
-def rulers_from_dynasties(
-    dynasty_qids: list[str],
-    *,
-    limit: int = 400,
-) -> list[dict[str, Any]]:
-    ids = [d for d in dynasty_qids if d and d.startswith("Q")]
-    if not ids:
-        return []
+def _dynasty_query_batch(ids: list[str], *, limit: int) -> list[dict[str, Any]]:
     values = " ".join(f"wd:{d}" for d in ids)
     q = f"""
     SELECT DISTINCT ?person ?personLabel ?start ?end ?positionLabel ?dynastyLabel WHERE {{
@@ -193,10 +216,28 @@ def rulers_from_dynasties(
     LIMIT {int(limit)}
     """
     try:
-        bindings = _sparql(q)
+        return _sparql(q)
     except Exception as exc:
-        logger.warning("dynasty rulers SPARQL failed: %s", exc)
+        logger.warning("dynasty rulers SPARQL failed for %s: %s", ids, exc)
         return []
+
+
+def rulers_from_dynasties(
+    dynasty_qids: list[str],
+    *,
+    limit: int = 400,
+) -> list[dict[str, Any]]:
+    ids = [d for d in dynasty_qids if d and d.startswith("Q")]
+    if not ids:
+        return []
+
+    # Batch to avoid Wikidata timeouts on large VALUES lists
+    bindings: list[dict[str, Any]] = []
+    batch_size = 4
+    per_batch_limit = max(80, limit // max(1, (len(ids) + batch_size - 1) // batch_size))
+    for i in range(0, len(ids), batch_size):
+        chunk = ids[i : i + batch_size]
+        bindings.extend(_dynasty_query_batch(chunk, limit=per_batch_limit))
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str | None, str | None]] = set()
@@ -301,7 +342,7 @@ def _parse_fa_monarch_wikitable(
                 end = _first_year(m.group("end"))
 
         # Style C: |[[Name]] | N سال | حدود ۷۰۰ تا ۶۴۷ پیش از میلاد (Median lists)
-        if name is None:
+        if name is None and "File:" not in ch and "پرونده:" not in ch:
             m = re.match(
                 r"\|(?P<name>\[\[[^\]]+\]\]|[^\n|]+)\s*\n\|(?P<dur>[^\n]*)\n\|(?P<span>[^\n]+)",
                 ch.strip(),
@@ -336,12 +377,78 @@ def _parse_fa_monarch_wikitable(
                     else:
                         start, end = int(pairs[0][0]), int(pairs[0][1])
 
+        # Style E: Parthian — File portrait then '''[[Name]]''' and پ.م year spans
+        if name is None:
+            m = re.search(
+                r"\[\[(?:File|پرونده):[^\]]+\]\]\s*\n\|'''\[\[([^\]|]+)(?:\|[^\]]*)?\]\]'''",
+                ch,
+            )
+            if m:
+                name = m.group(1)
+                ascii_ch = _ascii_digits(ch)
+                pairs = re.findall(
+                    r"(\d{3,4})\s*[–\-−]\s*(\d{3,4})\s*پ\.?\s*م",
+                    ascii_ch,
+                )
+                if pairs:
+                    start, end = int(pairs[0][0]), int(pairs[0][1])
+                    bce = True
+
+        # Style F: Elam/EN-like — first person link + circa/plain year spans
+        if name is None and re.search(r"شاه|king|amir|emir|sultan|khan|ilkhan", ch, re.I):
+            for link in re.finditer(r"\[\[([^\]|#]+)(?:\|([^\]]*))?\]\]", ch):
+                target = link.group(1).strip()
+                cand = (link.group(2) or link.group(1)).strip()
+                if target.startswith(("File:", "پرونده:", "رده:", "en:", "Category:")):
+                    continue
+                if re.search(r"\.(jpg|png|svg|gif)\b", target, re.I):
+                    continue
+                if re.fullmatch(r"[\d۰-۹x×px\s]+", cand, re.I):
+                    continue
+                name = cand
+                break
+            if name:
+                ascii_ch = _ascii_digits(ch)
+                pairs = re.findall(
+                    r"(?:ح|c\.?|circa)?\s*(\d{3,4})\s*[–\-−تا]+\s*(?:ح|c\.?|circa)?\s*(\d{3,4})\s*(?:پ\.?\s*م|BCE|BC)?",
+                    ascii_ch,
+                    re.I,
+                )
+                singles = re.findall(
+                    r"(?:ح|c\.?)\s*(\d{3,4})\s*(?:پ\.?\s*م|BCE|BC)",
+                    ascii_ch,
+                    re.I,
+                )
+                if pairs:
+                    start, end = int(pairs[0][0]), int(pairs[0][1])
+                elif singles:
+                    start, end = int(singles[0]), None
+                else:
+                    # EN reign templates / plain year ranges
+                    pairs2 = re.findall(r"(\d{3,4})\s*[–\-−]\s*(\d{3,4})", ascii_ch)
+                    if pairs2:
+                        # Prefer historically plausible political spans (< 80y)
+                        for a, b in pairs2:
+                            a_i, b_i = int(a), int(b)
+                            if 0 < abs(b_i - a_i) <= 80:
+                                start, end = a_i, b_i
+                                break
+
         if not name:
             continue
         name = _clean_wiki_name(name)
         if not name or name.startswith("پرونده:") or name.startswith("File:"):
             continue
         if re.fullmatch(r"[\d۰-۹]+", name):
+            continue
+        if re.search(r"\d+x\d+px|\.jpg|\.png|\.svg", name, re.I):
+            continue
+        if re.fullmatch(
+            r"(middle ages|persian|timurid empire|elam|awan|hamazi|persianate|"
+            r"history|dynasty|empire|civilization|تمدن.*|خاندان.*)",
+            name,
+            re.I,
+        ):
             continue
         if len(name) < 2:
             continue
@@ -398,6 +505,35 @@ def rulers_from_wikipedia_lists(
                 for row in parsed:
                     if not row.get("dynasty_fa"):
                         row["dynasty_fa"] = dynasty_fa
+            # Ilkhanate pages may include broader Mongol lists — keep Ilkhan era only
+            if dynasty_fa == "ایلخانان":
+                parsed = [
+                    r
+                    for r in parsed
+                    if r.get("start_year") is not None
+                    and 1256 <= int(r["start_year"]) <= 1355
+                ]
+            if dynasty_fa == "تیموریان":
+                parsed = [
+                    r
+                    for r in parsed
+                    if r.get("start_year") is not None
+                    and 1350 <= int(r["start_year"]) <= 1600
+                ]
+            if dynasty_fa == "سامانیان":
+                parsed = [
+                    r
+                    for r in parsed
+                    if r.get("start_year") is not None
+                    and 750 <= int(r["start_year"]) <= 1050
+                ]
+            if dynasty_fa == "آل بویه":
+                parsed = [
+                    r
+                    for r in parsed
+                    if r.get("start_year") is not None
+                    and 900 <= int(r["start_year"]) <= 1100
+                ]
             logger.info("monarch list %s → %s rows", title, len(parsed))
             out.extend(parsed)
         except Exception as exc:
