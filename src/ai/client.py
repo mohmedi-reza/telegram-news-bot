@@ -53,6 +53,11 @@ def _message_text(message: dict[str, Any]) -> str:
     return ""
 
 
+def groq_model_supports_browser_search(model: str) -> bool:
+    m = (model or "").lower()
+    return "gpt-oss" in m or m.startswith("groq/compound")
+
+
 class LLMClient:
     """Multi-provider chat client with multi-key failover (5–10 free keys)."""
 
@@ -109,7 +114,6 @@ class LLMClient:
                         reason=str(exc)[:120],
                     )
                     continue
-                # Non-quota error on this key: still try next key
                 continue
 
         # 2) Gemini key pool
@@ -159,6 +163,140 @@ class LLMClient:
         detail = " | ".join(errors) if errors else "no AI key configured"
         raise RuntimeError(f"All AI providers/keys failed: {detail}")
 
+    def chat_json_with_browser_search(
+        self,
+        *,
+        system: str,
+        user: str,
+        temperature: float = 0.1,
+        max_tokens: int = 1800,
+        tool_choice: str = "required",
+        reasoning_effort: str = "low",
+    ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
+        """
+        Groq gpt-oss built-in browser_search (server-side).
+        Incompatible with response_format=json_object — JSON is requested in the prompt.
+        Returns (parsed_json, model_tag, executed_tools).
+        """
+        model = self.settings.groq_model
+        if not self.groq_pool or not groq_model_supports_browser_search(model):
+            raise RuntimeError(
+                f"browser_search unavailable (need Groq gpt-oss; model={model!r})"
+            )
+
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        errors: list[str] = []
+
+        for api_key in self.groq_pool.available():
+            try:
+                text, tools = self._groq_browser_search(
+                    api_key=api_key,
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    tool_choice=tool_choice,
+                    reasoning_effort=reasoning_effort,
+                )
+                return (
+                    extract_json(text),
+                    f"groq:{model}:browse:{key_label(api_key)}",
+                    tools,
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"groq-browse[{key_label(api_key)}]: {exc}")
+                if is_quota_or_auth_error(exc):
+                    self.groq_pool.mark_exhausted(
+                        api_key,
+                        minutes=cooldown_minutes_for_error(exc),
+                        reason=str(exc)[:120],
+                    )
+                    continue
+                continue
+
+        detail = " | ".join(errors) if errors else "no Groq key"
+        raise RuntimeError(f"Groq browser_search failed: {detail}")
+
+    def _groq_browser_search(
+        self,
+        *,
+        api_key: str,
+        model: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        tool_choice: str,
+        reasoning_effort: str,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        # Do NOT set response_format — incompatible with browser_search
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_completion_tokens": max(max_tokens, 1200),
+            "reasoning_effort": reasoning_effort,
+            "tools": [{"type": "browser_search"}],
+            "tool_choice": tool_choice,
+        }
+        with httpx.Client(timeout=180.0) as client:
+            resp = client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            if resp.status_code >= 400:
+                if is_quota_or_auth_error(
+                    RuntimeError(resp.text),
+                    status_code=resp.status_code,
+                    body=resp.text,
+                ):
+                    resp.raise_for_status()
+                raise RuntimeError(f"Groq browse HTTP {resp.status_code}: {resp.text[:400]}")
+            data = resp.json()
+            msg = data["choices"][0].get("message") or {}
+            tools = msg.get("executed_tools") or []
+            if not isinstance(tools, list):
+                tools = []
+            text = _message_text(msg)
+            if not text or "{" not in text:
+                # One nudge without tools (search already ran server-side in prior turn
+                # is not replayed — ask model to format from its own answer context)
+                retry = {
+                    "model": model,
+                    "messages": messages
+                    + [
+                        {
+                            "role": "assistant",
+                            "content": text or "(searched; format JSON now)",
+                        },
+                        {
+                            "role": "user",
+                            "content": "Return ONLY a minified JSON object matching the schema. No markdown.",
+                        },
+                    ],
+                    "temperature": 0,
+                    "max_completion_tokens": max(max_tokens, 1200),
+                    "response_format": {"type": "json_object"},
+                }
+                resp2 = client.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers,
+                    json=retry,
+                )
+                resp2.raise_for_status()
+                msg2 = resp2.json()["choices"][0].get("message") or {}
+                text = _message_text(msg2)
+            if not text:
+                raise ValueError("Empty model response after browser_search")
+            return text, [t for t in tools if isinstance(t, dict)]
+
     def _openai_compatible(
         self,
         *,
@@ -183,7 +321,6 @@ class LLMClient:
         with httpx.Client(timeout=120.0) as client:
             resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
             if resp.status_code >= 400:
-                # Quota/auth → raise so pool rotates (don't waste retries on dead key)
                 if is_quota_or_auth_error(
                     RuntimeError(resp.text),
                     status_code=resp.status_code,

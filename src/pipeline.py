@@ -25,10 +25,9 @@ def analyze_post(
     settings: Settings,
     analyzer: AIAnalyzer,
 ) -> AnalysisResult:
-    plan, evidence, queries, planner_model = analyzer.plan_and_gather(post)
-    verdict, checker_model = analyzer.analyze(post, evidence, plan=plan)
-    # Always publish every completed fact-check (verified or not).
-    # Label/score/reasons stay in the normal post body — nothing is skipped.
+    # Primary: Groq browser_search on the claim itself (AI chooses queries).
+    # Fallback inside analyzer: planner + DuckDuckGo cards.
+    plan, evidence, queries, verdict, model_used = analyzer.analyze_post_full(post)
     from src.models import PersonMention
 
     people = [
@@ -44,13 +43,66 @@ def analyze_post(
         post=post,
         evidence=evidence,
         verdict=verdict,
-        model_used=f"{planner_model}|{checker_model}",
+        model_used=model_used,
         should_publish=True,
         search_queries=queries,
         core_claim_en=plan.core_claim_en,
         claim_atoms=plan.claim_atoms,
         people=people,
     )
+
+
+def retriage_false_skips(*, limit: int = 100) -> int:
+    """
+    Re-open posts previously skipped as satire/soft that triage would now accept
+    (e.g. attributed quotes with decorative 😂).
+    Skip posts that already have a saved analysis (already published manually).
+    """
+    from src.db import get_db
+
+    db = get_db()
+    queue = QueueStore()
+    reopened = 0
+    for post in db.list_skipped_posts(
+        categories=("satire_commentary", "pure_opinion", "unknown"),
+        limit=limit,
+        max_age_hours=36,
+    ):
+        gate = triage_post(post)
+        if not gate.worth_analyze:
+            continue
+        # Already fact-checked → mark published, don't flood the channel again
+        with db.connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM posts WHERE source_id=? AND post_id=?",
+                (post.source_id, post.post_id),
+            ).fetchone()
+            if row:
+                has_a = conn.execute(
+                    "SELECT 1 FROM analyses WHERE post_id=? LIMIT 1",
+                    (row["id"],),
+                ).fetchone()
+                if has_a:
+                    StateStore().mark(
+                        post.source_id,
+                        post.post_id,
+                        status="published",
+                        confidence=None,
+                    )
+                    queue.mark_done(
+                        f"{post.source_id}:{post.post_id}",
+                        result_status="published",
+                    )
+                    continue
+        if queue.reopen_post(post.source_id, post.post_id):
+            reopened += 1
+            logger.info(
+                "Retriage reopen %s → %s (%s)",
+                post.url,
+                gate.category,
+                gate.score,
+            )
+    return reopened
 
 
 def ingest_new_posts(
@@ -64,11 +116,16 @@ def ingest_new_posts(
     queue = QueueStore()
     added = 0
 
+    # Heal stuck statuses before deciding what's "seen"
+    healed = queue.heal_status_desync()
+    if any(healed.values()):
+        logger.info("Healed status desync: %s", healed)
+
     for source in load_sources():
         if not source.enabled or source.type != "telegram_web":
             continue
         posts = fetch_latest_posts(source.handle, source_id=source.id, pages=pages)
-        # Oldest first into queue so FIFO resolve matches chronology
+        # Keep chronological enqueue; resolve prefers newest
         posts = sorted(posts, key=lambda p: p.post_id)
         newish = [p for p in posts if not store.seen(p.source_id, p.post_id)]
         logger.info(
@@ -81,6 +138,8 @@ def ingest_new_posts(
             if queue.enqueue(post):
                 added += 1
                 logger.info("Queued %s", post.url)
+    # Also reopen false satire skips under new triage rules
+    added += retriage_false_skips(limit=80)
     return added
 
 
@@ -164,6 +223,12 @@ def resolve_queue(
             if tg is None:
                 raise RuntimeError("TELEGRAM_BOT_TOKEN و DEST_CHANNEL برای انتشار لازم است.")
             tg.publish_verdict(result)
+            try:
+                from src.db import get_db
+
+                get_db().save_analysis(result)
+            except Exception:
+                logger.exception("save_analysis failed (non-fatal)")
             logger.info(
                 "Published %s (%s / score=%s)",
                 post.url,
@@ -171,6 +236,7 @@ def resolve_queue(
                 result.verdict.score,
             )
 
+            # Always terminal "published" so ingest won't re-queue
             store.mark(
                 post.source_id,
                 post.post_id,

@@ -733,7 +733,9 @@
     if (el.historySearchWrap) el.historySearchWrap.hidden = mode === "list";
     if (el.historyBrowseSub) {
       el.historyBrowseSub.textContent =
-        mode === "list" ? "همه کشورها · ضربه بزن تا باز شود" : "نام کشور را جستجو کن";
+        mode === "list"
+          ? "همه کشورها · تایم‌لاین از آغاز تا امروز"
+          : "کشور را پیدا کن · تایم‌لاین تاریخی";
     }
   }
 
@@ -870,6 +872,420 @@
     return `${fmtYear(start)} – ${fmtYear(end)}`;
   }
 
+  const POLITY_TYPE_FA = {
+    empire: "امپراتوری",
+    kingdom: "پادشاهی",
+    emirate: "امارت",
+    sultanate: "سلطنت",
+    khanate: "خانات",
+    caliphate: "خلافت",
+    republic: "جمهوری",
+    "city-state": "دولت‌شهر",
+    "tribal-confederation": "اتحادیهٔ قبیله‌ای",
+    "nomadic-confederation": "اتحادیهٔ کوچ‌رو",
+    chiefdom: "خان‌نشین",
+    theocracy: "حکومت دینی",
+    principality: "شاهزاده‌نشین",
+    other: "سایر",
+  };
+  const POLITY_MAJOR = new Set([
+    "empire",
+    "kingdom",
+    "sultanate",
+    "emirate",
+    "caliphate",
+    "republic",
+    "khanate",
+    "theocracy",
+  ]);
+  // Common Epoch English labels → فارسی خوانا
+  const POLITY_NAME_FA = {
+    "Achaemenid Empire": "هخامنشیان",
+    "Sasanian Empire": "ساسانیان",
+    "Parthian Empire": "اشکانیان",
+    "Seleucid Empire": "سلوکیان",
+    "Safavid Empire": "صفویان",
+    "Qajar dynasty": "قاجاریان",
+    "Qajar Iran": "قاجاریان",
+    "Pahlavi dynasty": "پهلوی",
+    "Pahlavi Iran": "پهلوی",
+    "Afsharid dynasty": "افشاریان",
+    "Afsharid Empire": "افشاریان",
+    "Zand dynasty": "زندیه",
+    "Zand Empire": "زندیه",
+    "Islamic Republic of Iran": "جمهوری اسلامی ایران",
+    "Elamite Confederation": "ایلام",
+    "Neo-Elamite kingdom": "ایلام نو",
+    "Middle Elamite kingdom": "ایلام میانه",
+    "Median Empire": "مادها",
+    "Media Atropatene": "آتروپاتن",
+    "Kingdom of Persis": "پارس / فرترکه",
+    "Ghaznavid Empire": "غزنویان",
+    "Ghurid Sultanate": "غوریان",
+    "Samanid Empire": "سامانیان",
+    "Samanid dynasty": "سامانیان",
+    "Buyid dynasty": "آل بویه",
+    "Seljuk Empire": "سلجوقیان",
+    "Khwarazmian Empire": "خوارزمشاهیان",
+    "Ilkhanate": "ایلخانان",
+    "Timurid Empire": "تیموریان",
+    "Ottoman Empire": "امپراتوری عثمانی",
+    "Umayyad Caliphate": "خلافت اموی",
+    "Abbasid Caliphate": "خلافت عباسی",
+    "Rashidun Caliphate": "خلافت راشدین",
+    "Mongol Empire": "امپراتوری مغول",
+    "Roman Empire": "امپراتوری روم",
+    "Byzantine Empire": "بیزانس",
+    "British Empire": "امپراتوری بریتانیا",
+    "Russian Empire": "امپراتوری روسیه",
+    "Soviet Union": "اتحاد جماهیر شوروی",
+    "Russian SFSR": "جمهوری شوروی فدراتیو سوسیالیستی روسیه",
+    "Tsardom of Russia": "تزارنشین روسیه",
+    "Russian Empire": "امپراتوری روسیه",
+    "Russia": "روسیه",
+    "Republic of Turkey": "جمهوری ترکیه",
+    "United States": "ایالات متحده آمریکا",
+    "United States of America": "ایالات متحده آمریکا",
+    "Kingdom of France": "پادشاهی فرانسه",
+    "French Republic": "جمهوری فرانسه",
+    "Kingdom of England": "پادشاهی انگلستان",
+    "Kingdom of Great Britain": "بریتانیای کبیر",
+    "People's Republic of China": "جمهوری خلق چین",
+    "Republic of China": "جمهوری چین",
+    "German Empire": "امپراتوری آلمان",
+    "Nazi Germany": "آلمان نازی",
+    "Weimar Republic": "جمهوری وایمار",
+  };
+
+  function polityTypeFa(type) {
+    const t = String(type || "").toLowerCase();
+    return POLITY_TYPE_FA[t] || "موجودیت سیاسی";
+  }
+
+  function polityDisplayName(p) {
+    const fa = String(p.name_fa || "").trim();
+    if (fa) return fa;
+    const en = String(p.name_en || "").trim();
+    if (en && POLITY_NAME_FA[en]) return POLITY_NAME_FA[en];
+    return en || p.id || "—";
+  }
+
+  function tidyFaPerson(s) {
+    return String(s || "")
+      .replace(/\s+/g, " ")
+      .replace(/رئیسجمهور/g, "رئیس‌جمهور")
+      .replace(/نخستوزیر/g, "نخست‌وزیر")
+      .replace(/خامنهای/g, "خامنه‌ای")
+      .replace(/احمدینژاد/g, "احمدی‌نژاد")
+      .replace(/روحالله/g, "روح‌الله")
+      .replace(/رضاشاه/g, "رضا شاه")
+      .replace(/محمدرضا\s*پهلوی/g, "محمدرضا پهلوی")
+      .replace(/ناصرالدینشاه/g, "ناصرالدین‌شاه")
+      .replace(/فتحعلیشاه/g, "فتحعلی‌شاه")
+      .replace(/مظفرالدینشاه/g, "مظفرالدین‌شاه")
+      .replace(/محمدعلیشاه/g, "محمدعلی‌شاه")
+      .replace(/احمدشاه/g, "احمد شاه")
+      .replace(/نادرشاه/g, "نادر شاه")
+      .replace(/کریمخان/g, "کریم‌خان")
+      .replace(/ابوالحسن\s*بنیصدر/g, "ابوالحسن بنی‌صدر")
+      .replace(/محمدعلی\s*رجایی/g, "محمدعلی رجایی")
+      .replace(/هاشمی\s*رفسنجانی/g, "هاشمی رفسنجانی")
+      .trim();
+  }
+
+  function rulerRoleFa(r) {
+    let role = tidyFaPerson(r.position_fa || "");
+    role = role
+      .replace(/\s*ایالات متحده آمریکا\s*$/u, "")
+      .replace(/\s*دولت\s*ایران\s*$/u, "")
+      .replace(/\s*ایران\s*$/u, "")
+      .replace(/\s*آمریکا\s*$/u, "")
+      .replace(/\s*دولت\s*$/u, "")
+      .replace(/^Seleucid ruler$/i, "شاه سلوکی")
+      .replace(/^seleucid ruler$/i, "شاه سلوکی")
+      .trim();
+    if (/^seleucid ruler$/i.test(String(r.position_fa || "").trim())) {
+      role = "شاه سلوکی";
+    }
+    return role || "حاکم";
+  }
+
+  function polityDurationYears(p) {
+    const s = Number(p.start_year);
+    if (!Number.isFinite(s)) return 0;
+    const e = p.end_year == null ? new Date().getFullYear() : Number(p.end_year);
+    if (!Number.isFinite(e)) return 0;
+    return Math.max(0, e - s);
+  }
+
+  function escapeRegExp(s) {
+    return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function nameHasCountryToken(name, token) {
+    const n = String(name || "").toLowerCase();
+    const t = String(token || "").toLowerCase().trim();
+    if (!n || !t || t.length < 2) return false;
+    if (n === t) return true;
+    return new RegExp(`(^|[^a-z0-9])${escapeRegExp(t)}([^a-z0-9]|$)`, "i").test(n);
+  }
+
+  function isCoreCountryPolity(p, country = {}) {
+    const n = String(p.name_en || "").toLowerCase();
+    const fa = String(p.name_fa || "");
+    const cEn = String(country.name_en || "").toLowerCase();
+    const cFa = String(country.name_fa || "");
+    const iso = String(country.iso || "").toUpperCase();
+    if (iso === "IR" || cEn === "iran" || cFa === "ایران") {
+      return (
+        /\b(qajar|pahlavi)\s+iran\b/i.test(n) ||
+        /islamic republic of iran/i.test(n) ||
+        /^iran$/i.test(n) ||
+        /ایران/.test(fa)
+      );
+    }
+    if (iso === "US" || cEn.includes("united states")) {
+      return /^(united states)\b/i.test(n) || /united states of america/i.test(n);
+    }
+    if (iso === "RU" || cEn === "russia" || cFa === "روسیه") {
+      return (
+        nameHasCountryToken(n, "russia") ||
+        /soviet union|russian sfsr|russian empire|tsardom of russia/i.test(n) ||
+        /روسیه|شوروی/.test(fa)
+      );
+    }
+    if (cEn && nameHasCountryToken(n, cEn)) return true;
+    if (cFa && fa && fa.includes(cFa)) return true;
+    return false;
+  }
+
+  function polityKey(p) {
+    return String(p.id || p.name_en || p.name_fa || "");
+  }
+
+  /** Pick readable government spans: pinned + core country + lasting majors. */
+  function selectGovernmentPolities(polities, country = {}) {
+    const list = Array.isArray(polities) ? polities : [];
+    const candidates = list.filter((p) => {
+      const type = String(p.type || "").toLowerCase();
+      return p.pinned || POLITY_MAJOR.has(type);
+    });
+
+    const pinned = candidates.filter((p) => p.pinned);
+    const coreOnes = candidates.filter((p) => isCoreCountryPolity(p, country));
+    const openOnes = candidates.filter((p) => p.end_year == null);
+    const picked = new Map();
+
+    function add(p) {
+      const key = polityKey(p);
+      if (!key || picked.has(key)) return;
+      picked.set(key, p);
+    }
+
+    // Rich Epoch backbone: stick to marked majors + this country's own states
+    if (pinned.length >= 5) {
+      pinned.forEach(add);
+      coreOnes.forEach(add);
+      openOnes.forEach(add);
+    } else {
+      pinned.forEach(add);
+      coreOnes.forEach(add);
+      openOnes.forEach(add);
+      const hasCore = coreOnes.length > 0;
+      for (const p of candidates) {
+        if (picked.has(polityKey(p))) continue;
+        const type = String(p.type || "").toLowerCase();
+        const dur = polityDurationYears(p);
+        if (hasCore) {
+          if ((type === "empire" || type === "caliphate") && dur >= 120) add(p);
+          continue;
+        }
+        if (
+          dur >= 90 &&
+          (type === "empire" ||
+            type === "kingdom" ||
+            type === "caliphate" ||
+            type === "sultanate" ||
+            type === "theocracy")
+        ) {
+          add(p);
+        } else if (type === "republic" && dur >= 40) {
+          add(p);
+        }
+      }
+    }
+
+    const rows = [...picked.values()].filter((p) => {
+      // Drop flash-in-the-pan non-core states (e.g. 1-year breakaways)
+      const dur = polityDurationYears(p);
+      if (dur < 3 && !p.pinned && !isCoreCountryPolity(p, country) && p.end_year != null) {
+        return false;
+      }
+      return true;
+    });
+
+    return rows.sort(
+      (a, b) =>
+        yearSortKey(a.start_year, a.end_year, 0) -
+          yearSortKey(b.start_year, b.end_year, 0) ||
+        String(a.name_en || "").localeCompare(String(b.name_en || ""))
+    );
+  }
+
+  function yearRangesOverlapPositive(a0, a1, b0, b1) {
+    const A0 = a0 == null ? -Infinity : Number(a0);
+    const A1 = a1 == null ? Infinity : Number(a1);
+    const B0 = b0 == null ? -Infinity : Number(b0);
+    const B1 = b1 == null ? Infinity : Number(b1);
+    const lo = Math.max(A0, B0);
+    const hi = Math.min(A1, B1);
+    // Inclusive years: a one-year reign (start===end) must still count
+    return hi - lo >= 0;
+  }
+
+  function yearInsidePolity(year, polityStart, polityEnd) {
+    const y = Number(year);
+    if (!Number.isFinite(y)) return false;
+    const ps = polityStart == null ? -Infinity : Number(polityStart);
+    const pe = polityEnd == null ? Infinity : Number(polityEnd);
+    return y >= ps && y <= pe;
+  }
+
+  function rulerFitsPolity(r, polity) {
+    const start = polity.start_year;
+    const end = polity.end_year;
+    if (r.end_year == null) {
+      return yearInsidePolity(r.start_year, start, end);
+    }
+    return yearRangesOverlapPositive(r.start_year, r.end_year, start, end);
+  }
+
+  function polityMatchTokens(polity) {
+    const blob = `${polityDisplayName(polity)} ${polity.name_en || ""} ${polity.id || ""}`.toLowerCase();
+    const tokens = [];
+    const rules = [
+      [/هخامن|achaemen/i, ["هخامن", "achaemen"]],
+      [/ماد|median|media\b/i, ["ماد", "median"]],
+      [/ایلام|elam/i, ["ایلام", "elam"]],
+      [/سلوک|seleuc/i, ["سلوک", "seleuc"]],
+      [/اشکان|parthia|arsacid/i, ["اشکان", "parth", "arsacid"]],
+      [/ساسان|sasan/i, ["ساسان", "sasan"]],
+      [/صفوی|safavid/i, ["صفوی", "safavid"]],
+      [/افشار|afshar/i, ["افشار", "afshar"]],
+      [/زند|zand/i, ["زند", "zand"]],
+      [/قاجار|qajar/i, ["قاجار", "qajar"]],
+      [/پهلوی|pahlavi/i, ["پهلوی", "pahlavi"]],
+      [/سلجوق|seljuk|seljuq/i, ["سلجوق", "seljuk"]],
+      [/تیمور|timurid/i, ["تیمور", "timur"]],
+      [/خوارزم|khwarazm/i, ["خوارزم", "khwarazm"]],
+      [/سامان|samanid/i, ["سامان", "saman"]],
+      [/بویه|buyid/i, ["بویه", "buyid"]],
+      [/جمهوری\s*اسلامی|islamic republic/i, ["اسلامی", "خمینی", "خامن"]],
+    ];
+    for (const [re, toks] of rules) {
+      if (re.test(blob)) tokens.push(...toks);
+    }
+    return tokens;
+  }
+
+  function rulerMatchBlob(r) {
+    return `${r.name_fa || ""} ${r.dynasty_fa || ""} ${r.position_fa || ""}`.toLowerCase();
+  }
+
+  function dynastyScore(r, polity) {
+    const tokens = polityMatchTokens(polity);
+    const blob = rulerMatchBlob(r);
+    let score = 0;
+    for (const t of tokens) {
+      if (t && blob.includes(String(t).toLowerCase())) score += 1000;
+    }
+    return score;
+  }
+
+  function scoreRulerPolityMatch(r, polity) {
+    let score = dynastyScore(r, polity);
+    // Prefer the tightest government span that still covers the ruler
+    const dur = polityDurationYears(polity);
+    score += Math.max(0, 800 - Math.min(dur, 800));
+    // Prefer higher overlap
+    const rs = Number(r.start_year);
+    const re = r.end_year == null ? rs : Number(r.end_year);
+    const ps = polity.start_year == null ? -Infinity : Number(polity.start_year);
+    const pe = polity.end_year == null ? Infinity : Number(polity.end_year);
+    if (Number.isFinite(rs)) {
+      const lo = Math.max(rs, ps);
+      const hi = Math.min(Number.isFinite(re) ? re : rs, pe);
+      if (hi >= lo) score += Math.min(hi - lo + 1, 200);
+    }
+    return score;
+  }
+
+  function yearDistanceToPolity(r, polity) {
+    const rs = Number(r.start_year);
+    const re = r.end_year == null ? rs : Number(r.end_year);
+    const ps = polity.start_year == null ? -Infinity : Number(polity.start_year);
+    const pe = polity.end_year == null ? Infinity : Number(polity.end_year);
+    if (!Number.isFinite(rs)) return Infinity;
+    const lo = Math.max(rs, ps);
+    const hi = Math.min(Number.isFinite(re) ? re : rs, pe);
+    if (hi >= lo) return 0;
+    // Gap between ranges
+    if (Number.isFinite(re) && re < ps) return ps - re;
+    if (rs > pe && Number.isFinite(pe)) return rs - pe;
+    return Infinity;
+  }
+
+  /** Each ruler goes to one best-fit government (stops Elam/Medes sharing Achaemenids). */
+  function assignRulersToGovernments(governments, rulers) {
+    const buckets = governments.map(() => []);
+    for (const r of rulers || []) {
+      const dynIndexed = governments
+        .map((p, i) => ({ p, i, dyn: dynastyScore(r, p) }))
+        .filter((x) => x.dyn > 0);
+      const hasDynastyHome = dynIndexed.length > 0;
+
+      let candidates = [];
+      if (hasDynastyHome) {
+        // Dynasty-tagged rulers stay on their dynasty, never bleed into Elam/Medes/etc.
+        candidates = dynIndexed
+          .map((x) => ({
+            i: x.i,
+            score:
+              scoreRulerPolityMatch(r, x.p) -
+              Math.min(yearDistanceToPolity(r, x.p), 500),
+          }))
+          .sort((a, b) => b.score - a.score);
+      } else {
+        for (let i = 0; i < governments.length; i++) {
+          if (!rulerFitsPolity(r, governments[i])) continue;
+          candidates.push({ i, score: scoreRulerPolityMatch(r, governments[i]) });
+        }
+        candidates.sort((a, b) => b.score - a.score);
+      }
+
+      if (candidates.length) buckets[candidates[0].i].push(r);
+    }
+    for (const bucket of buckets) {
+      bucket.sort(
+        (a, b) =>
+          yearSortKey(a.start_year, a.end_year, 0) -
+          yearSortKey(b.start_year, b.end_year, 0)
+      );
+    }
+    return buckets;
+  }
+
+  function rulersForPolity(polity, rulers) {
+    // Legacy helper — prefer assignRulersToGovernments for timelines.
+    return (rulers || [])
+      .filter((r) => rulerFitsPolity(r, polity))
+      .sort(
+        (a, b) =>
+          yearSortKey(a.start_year, a.end_year, 0) -
+          yearSortKey(b.start_year, b.end_year, 0)
+      );
+  }
+
   function openCountryHistory(iso, meta = {}) {
     const code = String(iso || "").trim().toUpperCase();
     if (!/^[A-Z]{2}$/.test(code)) return;
@@ -961,91 +1377,373 @@
     throw lastErr || new Error("فایل/API تاریخ در دسترس نیست");
   }
 
+  function yearSortKey(start, end, fallback = 0) {
+    const s = Number(start);
+    if (Number.isFinite(s)) return s;
+    const e = Number(end);
+    if (Number.isFinite(e)) return e;
+    return fallback;
+  }
+
+  function rangesOverlap(a0, a1, b0, b1) {
+    const A0 = a0 == null ? -Infinity : Number(a0);
+    const A1 = a1 == null ? Infinity : Number(a1);
+    const B0 = b0 == null ? -Infinity : Number(b0);
+    const B1 = b1 == null ? Infinity : Number(b1);
+    return A0 <= B1 && B0 <= A1;
+  }
+
+  const FA_YEAR_DIGITS = {
+    "۰": "0",
+    "۱": "1",
+    "۲": "2",
+    "۳": "3",
+    "۴": "4",
+    "۵": "5",
+    "۶": "6",
+    "۷": "7",
+    "۸": "8",
+    "۹": "9",
+  };
+
+  function toAsciiDigits(s) {
+    return String(s || "").replace(/[۰-۹]/g, (ch) => FA_YEAR_DIGITS[ch] || ch);
+  }
+
+  /** Parse years from titles like «دوره مدرن اولیه (۱۵۰۱–۱۹۲۵)» or «۱۸۰۰ پ.م». */
+  function parseTitleYears(title) {
+    const raw = String(title || "");
+    const t = toAsciiDigits(raw);
+    let start = null;
+    let end = null;
+    const span = t.match(
+      /[(\[（]\s*(-?\d{2,4})\s*[–\-−]\s*(-?\d{2,4}|اکنون|now|present)\s*[)\]）]/i
+    );
+    if (span) {
+      start = Number(span[1]);
+      const b = String(span[2]).toLowerCase();
+      end = ["اکنون", "now", "present", "today"].includes(b) ? null : Number(b);
+      if (raw.includes("پ.م") || /BCE|BC\b/i.test(t)) {
+        if (Number.isFinite(start) && start > 0) start = -start;
+        if (Number.isFinite(end) && end > 0) end = -end;
+      }
+      return { start, end };
+    }
+    const single = t.match(/(-?\d{3,4})\s*(?:پ\.?\s*م|BCE|BC\b)?/i);
+    if (single && (raw.includes("پ.م") || /BCE|BC\b/i.test(t))) {
+      const n = Math.abs(Number(single[1]));
+      return { start: -n, end: null };
+    }
+    return { start: null, end: null };
+  }
+
+  // Wikipedia TOC rows that are thematic, not chronological eras
+  const NON_CHRONO_PERIOD = new RegExp(
+    [
+      "جغرافیا",
+      "نقشه",
+      "بازگویی",
+      "منابع",
+      "پیوند",
+      "جستار",
+      "گاه\\s*شمار",
+      "سالشمار",
+      "زمینه",
+      "کلیات",
+      "فهرست",
+      "برای مطالعه",
+      "جستارهای وابسته",
+      "تقسیم.?بندی",
+      "خاستگاه مردم",
+    ].join("|"),
+    "i"
+  );
+
+  function spanFromItems(items) {
+    let start = null;
+    let end = null;
+    for (const it of items || []) {
+      const s = Number(it.start_year);
+      const e = Number(it.end_year);
+      if (Number.isFinite(s)) start = start == null ? s : Math.min(start, s);
+      if (Number.isFinite(e)) end = end == null ? e : Math.max(end, e);
+      else if (Number.isFinite(s) && it.end_year == null) end = end; // open-ended ignored for max
+    }
+    return { start, end };
+  }
+
+  function fillMissingYears(stops) {
+    // Forward/backward fill from neighbors that have real years
+    for (let i = 0; i < stops.length; i++) {
+      if (stops[i].start != null || stops[i].end != null) continue;
+      let prev = null;
+      let next = null;
+      for (let j = i - 1; j >= 0; j--) {
+        if (stops[j].end != null || stops[j].start != null) {
+          prev = stops[j];
+          break;
+        }
+      }
+      for (let j = i + 1; j < stops.length; j++) {
+        if (stops[j].start != null || stops[j].end != null) {
+          next = stops[j];
+          break;
+        }
+      }
+      if (prev && next) {
+        const a = Number(prev.end ?? prev.start);
+        const b = Number(next.start ?? next.end);
+        if (Number.isFinite(a) && Number.isFinite(b) && a <= b) {
+          stops[i].start = a;
+          stops[i].end = b;
+          stops[i].yearSource = "between";
+        }
+      } else if (prev) {
+        const a = Number(prev.end ?? prev.start);
+        if (Number.isFinite(a)) {
+          stops[i].start = a;
+          stops[i].end = null; // تا امروز / ادامه
+          stops[i].yearSource = "after";
+        }
+      } else if (next) {
+        const b = Number(next.start ?? next.end);
+        if (Number.isFinite(b)) {
+          stops[i].start = null;
+          stops[i].end = b;
+          stops[i].yearSource = "before";
+        }
+      }
+    }
+    return stops;
+  }
+
+  function formatStopYearLabel(stop) {
+    if (stop.start != null || stop.end != null) {
+      if (stop.yearSource === "before" && stop.start == null && stop.end != null) {
+        return `تا ${fmtYear(stop.end)}`;
+      }
+      if (stop.yearSource === "after" && stop.end == null && stop.start != null) {
+        return `${fmtYear(stop.start)} – اکنون`;
+      }
+      return fmtSpan(stop.start, stop.end);
+    }
+    return "";
+  }
+
+  /** Government spine: year range → polity → best-fit rulers/leaders. */
+  function buildCountryTimeline(data) {
+    const country = data.country || {};
+    const rulers = data.rulers || [];
+    const governments = selectGovernmentPolities(data.polities || [], country);
+    const rulerBuckets = assignRulersToGovernments(governments, rulers);
+
+    return governments.map((p, i) => {
+      const start = p.start_year;
+      const end = p.end_year;
+      return {
+        kind: "government",
+        title: polityDisplayName(p),
+        start,
+        end,
+        yearSource: "polity",
+        type: polityTypeFa(p.type),
+        capital: String(p.capital || "").trim(),
+        sort: yearSortKey(start, end, i),
+        order: i,
+        rulers: rulerBuckets[i] || [],
+        polity: p,
+      };
+    });
+  }
+
+  function isHeadRole(role) {
+    return /شاهنشاه|پادشاه\s*بزرگ|شاه|پادشاه|امپراتور|رهبر|رئیس.?جمهور|سلطان|خلیفه|ملکه|تزار|ولیعهد/i.test(
+      String(role || "")
+    );
+  }
+
+  function isPmRole(role) {
+    return /نخست.?وزیر|وزیر\s*اعظم|صدراعظم|prime\s*minister/i.test(String(role || ""));
+  }
+
+  function formatCapitalFa(capital) {
+    const raw = String(capital || "").trim();
+    if (!raw) return "";
+    const map = {
+      Tehran: "تهران",
+      Isfahan: "اصفهان",
+      Shiraz: "شیراز",
+      Tabriz: "تبریز",
+      Mashhad: "مشهد",
+      Baghdad: "بغداد",
+      Cairo: "قاهره",
+      Ankara: "آنکارا",
+      Istanbul: "استانبول",
+      Moscow: "مسکو",
+      "Washington, D.C.": "واشینگتن",
+      Washington: "واشینگتن",
+      London: "لندن",
+      Paris: "پاریس",
+      Berlin: "برلین",
+      Beijing: "پکن",
+      Tokyo: "توکیو",
+      Susa: "شوش",
+      Persepolis: "تخت جمشید",
+      "Susa, Anshan": "شوش / انشان",
+    };
+    if (map[raw]) return map[raw];
+    // Keep already-Persian / mixed labels as-is
+    if (/[\u0600-\u06FF]/.test(raw)) return raw;
+    return raw;
+  }
+
+  function renderRulerGroup(title, rulers) {
+    if (!rulers.length) return "";
+    const rows = rulers
+      .map((r) => {
+        const name = tidyFaPerson(r.name_fa || r.qid || "—");
+        const role = rulerRoleFa(r);
+        const years = fmtSpan(r.start_year, r.end_year);
+        return `<li class="history-succession-item">
+          <time class="hs-years">${esc(years || "—")}</time>
+          <div class="hs-main">
+            <strong>${esc(name)}</strong>
+            <span>${esc(role)}</span>
+          </div>
+        </li>`;
+      })
+      .join("");
+    return `<div class="ht-ruler-group">
+      <span class="ht-related-label">${esc(title)}</span>
+      <ul class="history-succession">${rows}</ul>
+    </div>`;
+  }
+
+  function renderRulerList(rulers) {
+    if (!rulers.length) {
+      return `<p class="history-muted ht-empty-rulers">برای این بازه هنوز نام حاکمان در منبع ثبت نشده است.</p>`;
+    }
+    const heads = [];
+    const pms = [];
+    const other = [];
+    for (const r of rulers) {
+      const role = rulerRoleFa(r);
+      if (isHeadRole(role)) heads.push(r);
+      else if (isPmRole(role)) pms.push(r);
+      else other.push(r);
+    }
+    // If classification missed everyone, show flat list
+    if (!heads.length && !pms.length) {
+      return renderRulerGroup("حاکمان و مقام‌ها", rulers);
+    }
+    return [
+      renderRulerGroup("پادشاهان / رهبران / رؤسای جمهور", heads),
+      renderRulerGroup("نخست‌وزیران", pms),
+      renderRulerGroup("سایر مقام‌ها", other),
+    ].join("");
+  }
+
+  function renderHistoryTimeline(stops) {
+    if (!stops.length) {
+      return `<p class="history-muted">تایم‌لاین حکومتی برای این کشور ساخته نشد.</p>`;
+    }
+    const lastIdx = stops.length - 1;
+    const items = stops
+      .map((stop, idx) => {
+        const yearLabel = formatStopYearLabel(stop) || fmtSpan(stop.start, stop.end);
+        const open = idx === lastIdx || stop.end == null ? " open" : "";
+        const capitalFa = formatCapitalFa(stop.capital);
+        const capital = capitalFa
+          ? `<p class="ht-meta">پایتخت: ${esc(capitalFa)}</p>`
+          : "";
+        const yearsTotal = polityDurationYears({
+          start_year: stop.start,
+          end_year: stop.end,
+        });
+        const durationLine =
+          yearsTotal > 0
+            ? `از ${esc(fmtYear(stop.start))} تا ${esc(
+                stop.end == null ? "اکنون" : fmtYear(stop.end)
+              )} — مجموعاً <b>${esc(String(yearsTotal))} سال</b>`
+            : `از ${esc(fmtYear(stop.start))} تا ${esc(
+                stop.end == null ? "اکنون" : fmtYear(stop.end)
+              )}`;
+        const heads = (stop.rulers || []).filter((r) => isHeadRole(rulerRoleFa(r)));
+        const rulerCount = heads.length || (stop.rulers || []).length;
+        const rulerLabel =
+          rulerCount > 0 ? `${rulerCount} نفر` : "بدون نام ثبت‌شده";
+        return `<li class="ht-stop" data-kind="government">
+          <div class="ht-axis" aria-hidden="true"><i></i></div>
+          <div class="ht-card">
+            <details class="history-period history-gov"${open}>
+              <summary>
+                <span class="ht-gov-title">
+                  <span class="ht-gov-name">${esc(stop.title)}</span>
+                  ${
+                    yearLabel
+                      ? `<span class="ht-gov-years">${esc(yearLabel)}</span>`
+                      : ""
+                  }
+                </span>
+                <span class="ht-gov-badge">${esc(stop.type || "حکومت")}</span>
+              </summary>
+              <p class="ht-gov-span">${durationLine}</p>
+              ${capital}
+              <div class="ht-related">
+                <span class="ht-related-label">جزئیات حاکمان · ${esc(rulerLabel)}</span>
+                ${renderRulerList(stop.rulers || [])}
+              </div>
+            </details>
+          </div>
+        </li>`;
+      })
+      .join("");
+    return `<ol class="history-timeline">${items}</ol>`;
+  }
+
   function renderHistoryDetail(data) {
     if (!el.historyDetail || !data) return;
     const c = data.country || {};
     const n = data.narrative || {};
-    const counts = data.counts || {};
     const code = c.iso || historyIso || "";
     setHistoryDetailChrome(code, { nameFa: c.name_fa || c.name_en });
+    const stops = buildCountryTimeline(data);
     if (el.historyDetailSub) {
-      const bits = [
-        code,
-        c.capital_fa ? `پایتخت ${c.capital_fa}` : "",
-        counts.polities != null ? `${counts.polities} حکومت` : "",
-        counts.rulers != null ? `${counts.rulers} حاکم` : "",
-        counts.periods != null ? `${counts.periods} دوره` : "",
-      ].filter(Boolean);
-      el.historyDetailSub.textContent = bits.join(" · ");
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      const from = first ? fmtYear(first.start) : "";
+      const to = last ? (last.end == null ? "اکنون" : fmtYear(last.end)) : "";
+      const arc = from && to ? `${from} ← ${to}` : from || to || "";
+      el.historyDetailSub.textContent = [
+        "تایم‌لاین حکومتی",
+        arc,
+        `${stops.length} حکومت`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     }
 
-    const periodTexts = new Map(
-      (n.period_texts || []).map((p) => [String(p.title || "").trim(), p.text || ""])
-    );
-    const periodsHtml = (n.periods || [])
-      .map((p) => {
-        const title = String(p.title || "").trim();
-        const body = String(p.text || periodTexts.get(title) || "").trim();
-        const span = fmtSpan(p.start_year, p.end_year);
-        return `<details class="history-period">
-          <summary><span>${esc(title)}</span>${span ? `<span class="history-muted">${esc(span)}</span>` : ""}</summary>
-          ${body ? `<div class="body">${esc(body)}</div>` : `<p class="history-muted">متن این بخش در پاسخ نبود.</p>`}
-        </details>`;
-      })
-      .join("");
-
-    const politiesHtml = (data.polities || [])
-      .slice(0, 80)
-      .map((p) => {
-        const name = p.name_fa || p.name_en || p.id;
-        const span = fmtSpan(p.start_year, p.end_year);
-        const dur =
-          p.duration_years != null ? `${p.duration_years} سال` : "";
-        return `<div class="history-polity">
-          <strong>${esc(name)}</strong>
-          <span>${esc([p.type, span, dur].filter(Boolean).join(" · "))}</span>
-        </div>`;
-      })
-      .join("");
-
-    const rulersHtml = (data.rulers || [])
-      .slice(0, 80)
-      .map((r) => {
-        const span = fmtSpan(r.start_year, r.end_year);
-        const dur =
-          r.duration_years != null ? `${r.duration_years} سال` : "";
-        return `<div class="history-ruler">
-          <strong>${esc(r.name_fa || r.qid)}</strong>
-          <span>${esc([r.position_fa, span, dur, r.dynasty_fa].filter(Boolean).join(" · "))}</span>
-        </div>`;
-      })
-      .join("");
-
     const wikiLink = n.url
-      ? `<a class="history-source-link" href="${escAttr(n.url)}" target="_blank" rel="noopener">منبع ویکی‌پدیا</a>`
+      ? `<a class="history-source-link" href="${escAttr(n.url)}" target="_blank" rel="noopener">ادامه در ویکی‌پدیا</a>`
       : "";
 
     el.historyDetail.innerHTML = `
       <div class="history-hero">
         <div class="history-stats">
-          <span class="chip">${esc(String(counts.polities ?? 0))} حکومت/قوم</span>
-          <span class="chip">${esc(String(counts.rulers ?? 0))} حاکم</span>
-          <span class="chip">${esc(String(counts.periods ?? 0))} دوره</span>
+          <span class="chip">${esc(String(stops.length))} حکومت</span>
+          <span class="chip">از آغاز تا امروز</span>
         </div>
-        ${n.summary ? `<p class="summary">${esc(n.summary)}</p>` : `<p class="history-muted">خلاصه روایی در دسترس نیست.</p>`}
+        ${
+          n.summary
+            ? `<p class="summary">${esc(n.summary)}</p>`
+            : `<p class="history-muted">خلاصه روایی در دسترس نیست.</p>`
+        }
         ${wikiLink}
       </div>
-      <div class="history-block">
-        <h3>بازه‌های تاریخی</h3>
-        <div class="history-stack">${periodsHtml || `<p class="history-muted">دوره‌ای یافت نشد.</p>`}</div>
-      </div>
-      <div class="history-block">
-        <h3>حکومت‌ها و اقوام</h3>
-        <div class="history-stack">${politiesHtml || `<p class="history-muted">موردی یافت نشد.</p>`}</div>
-      </div>
-      <div class="history-block">
-        <h3>حاکمان</h3>
-        <div class="history-stack">${rulersHtml || `<p class="history-muted">فهرست حاکم برای این کشور در Wikidata محدود است؛ حکومت‌ها را از بخش بالا ببین.</p>`}</div>
+      <div class="history-block history-block-timeline">
+        <h3>تایم‌لاین حکومتی</h3>
+        <p class="history-hint">هر ردیف یک حکومت است: از این سال تا آن سال؛ جزئیات را باز کنید تا پادشاهان، رهبران یا رؤسای جمهور همان بازه را ببینید.</p>
+        ${renderHistoryTimeline(stops)}
       </div>
     `;
   }

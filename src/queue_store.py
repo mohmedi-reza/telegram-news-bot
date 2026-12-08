@@ -32,6 +32,12 @@ class QueueStore:
     def reopen_failed(self) -> int:
         return get_db().reopen_failed()
 
+    def reopen_post(self, source_id: str, post_id: int) -> bool:
+        return get_db().reopen_post_for_analysis(source_id, post_id)
+
+    def heal_status_desync(self) -> dict[str, int]:
+        return get_db().heal_status_desync()
+
     def prune_done(self, *, keep: int = 200) -> int:
         return get_db().prune_done_jobs(keep=keep)
 

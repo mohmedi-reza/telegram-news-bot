@@ -1870,9 +1870,227 @@ body {
   color: var(--muted);
   font-weight: 650;
 }
+.history-block-timeline h3 {
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
 .history-stack {
   display: grid;
   gap: 6px;
+}
+.history-timeline {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0;
+}
+.ht-stop {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.ht-axis {
+  position: relative;
+  display: flex;
+  justify-content: center;
+}
+.ht-axis::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(0, 122, 255, 0.18);
+}
+.ht-stop:first-child .ht-axis::before {
+  top: 14px;
+}
+.ht-stop:last-child .ht-axis::before {
+  bottom: calc(100% - 18px);
+}
+.ht-axis i {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  margin-top: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 2px var(--accent);
+  flex: 0 0 auto;
+}
+.ht-card {
+  min-width: 0;
+  padding-bottom: 12px;
+}
+.ht-year {
+  font-size: 0.7rem;
+  font-weight: 650;
+  color: var(--accent);
+  margin: 0 0 4px;
+  letter-spacing: 0.01em;
+}
+.ht-type {
+  margin: 0 0 6px;
+  padding: 0 12px;
+}
+.history-gov > summary {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 8px;
+}
+.ht-gov-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.ht-gov-name {
+  font-weight: 650;
+}
+.ht-gov-years {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+.ht-gov-badge {
+  flex: 0 0 auto;
+  font-size: 0.65rem;
+  font-weight: 650;
+  color: #0b5fcc;
+  background: rgba(0, 122, 255, 0.1);
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.ht-gov-span {
+  margin: 8px 0 0;
+  padding: 0 2px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.ht-gov-span b {
+  color: rgba(28, 28, 30, 0.88);
+  font-weight: 700;
+}
+.ht-ruler-group {
+  display: grid;
+  gap: 6px;
+}
+.ht-ruler-group + .ht-ruler-group {
+  margin-top: 8px;
+}
+.ht-gov-span b {
+  color: rgba(28, 28, 30, 0.88);
+  font-weight: 700;
+}
+.ht-ruler-group {
+  display: grid;
+  gap: 6px;
+}
+.ht-ruler-group + .ht-ruler-group {
+  margin-top: 8px;
+}
+.ht-meta {
+  margin: 4px 0 0;
+  padding: 0 2px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.ht-empty-rulers {
+  margin: 0;
+  font-size: 0.75rem;
+}
+.ht-related {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(60, 60, 67, 0.08);
+  display: grid;
+  gap: 6px;
+}
+.ht-related-label {
+  font-size: 0.68rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+.history-gov .history-succession {
+  margin-top: 2px;
+}
+.ht-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ht-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: rgba(0, 122, 255, 0.08);
+  color: #0b5fcc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ht-chip-ruler {
+  background: rgba(52, 199, 89, 0.12);
+  color: #1f7a3a;
+}
+.history-appendix {
+  margin-top: 4px;
+}
+.history-appendix-body {
+  display: grid;
+  gap: 14px;
+  padding: 0 10px 12px;
+}
+.history-succession {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.history-succession-item {
+  display: grid;
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+.hs-years {
+  font-size: 0.72rem;
+  font-weight: 650;
+  color: var(--accent);
+  font-style: normal;
+  line-height: 1.35;
+  padding-top: 2px;
+}
+.hs-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.hs-main strong {
+  font-size: 0.86rem;
+}
+.hs-main span {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.history-hint b {
+  font-weight: 700;
+  color: rgba(28, 28, 30, 0.78);
 }
 .history-period,
 .history-polity,
@@ -1915,10 +2133,59 @@ body {
   color: rgba(28, 28, 30, 0.85);
   white-space: pre-wrap;
 }
+.history-polity-panel {
+  display: grid;
+  gap: 8px;
+}
+.history-era {
+  border-radius: 12px;
+  background: var(--fill);
+  padding: 0;
+  overflow: hidden;
+}
+.history-era > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 0.82rem;
+  font-weight: 650;
+}
+.history-era > summary::-webkit-details-marker { display: none; }
+.history-era > summary::after {
+  content: "‹";
+  color: var(--muted);
+  transform: rotate(-90deg);
+  transition: transform 0.15s ease;
+}
+.history-era[open] > summary::after {
+  transform: rotate(90deg);
+}
+.history-era > .history-stack,
+.history-era > .history-hint {
+  padding: 0 10px 10px;
+}
+.history-era-minor {
+  margin-top: 8px;
+}
+.history-era-minor > summary {
+  color: var(--muted);
+  font-weight: 600;
+}
 .history-polity,
 .history-ruler {
   display: grid;
   gap: 2px;
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: rgba(255, 255, 255, 0.72);
+}
+.history-era .history-polity,
+.history-era .history-ruler {
+  background: rgba(255, 255, 255, 0.78);
 }
 .history-polity strong,
 .history-ruler strong {
@@ -1928,6 +2195,14 @@ body {
 .history-ruler span {
   font-size: 0.72rem;
   color: var(--muted);
+  line-height: 1.4;
+}
+.history-polity-en {
+  font-style: normal;
+  opacity: 0.75;
+}
+.history-polity-en::before {
+  content: "· ";
 }
 .history-muted {
   margin: 0;

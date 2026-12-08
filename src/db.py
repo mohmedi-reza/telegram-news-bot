@@ -27,6 +27,18 @@ _TERMINAL_STATUSES = frozenset(
     }
 )
 
+
+def _is_terminal_status(status: str) -> bool:
+    st = (status or "").strip()
+    if st in _TERMINAL_STATUSES:
+        return True
+    # Any publish* status is terminal (avoid re-queue after manual tests)
+    if st.startswith("published"):
+        return True
+    if st.startswith("skipped:") or st.startswith("dry_run:"):
+        return True
+    return False
+
 SCHEMA_VERSION = 1
 
 SCHEMA_SQL = """
@@ -465,12 +477,7 @@ class Database:
             ).fetchone()
             if not row:
                 return False
-            st = row["status"] or ""
-            if st in _TERMINAL_STATUSES:
-                return True
-            if st.startswith("skipped:") or st.startswith("dry_run:"):
-                return True
-            return False
+            return _is_terminal_status(row["status"] or "")
 
     def has_any_posts(self) -> bool:
         with self.connect() as conn:
@@ -599,7 +606,9 @@ class Database:
           FROM queue_jobs q
           JOIN posts p ON p.id = q.post_id
           WHERE q.status IN ('pending', 'failed')
-          ORDER BY CASE q.status WHEN 'pending' THEN 0 ELSE 1 END, q.created_at ASC
+          ORDER BY CASE q.status WHEN 'pending' THEN 0 ELSE 1 END,
+                   COALESCE(p.published_at, q.created_at) DESC,
+                   p.post_id DESC
         """
         if limit is not None:
             sql += f" LIMIT {int(limit)}"
@@ -692,6 +701,139 @@ class Database:
                     (now,),
                 )
                 return int(cur.rowcount or 0)
+
+    def reopen_post_for_analysis(self, source_id: str, post_id: int) -> bool:
+        """Force a previously skipped/stuck post back onto the pending queue."""
+        now = _utcnow()
+        with self._lock:
+            with self.connect() as conn:
+                row = conn.execute(
+                    "SELECT id FROM posts WHERE source_id=? AND post_id=?",
+                    (source_id, post_id),
+                ).fetchone()
+                if not row:
+                    return False
+                pk = int(row["id"])
+                conn.execute(
+                    "UPDATE posts SET status='queued', updated_at=? WHERE id=?",
+                    (now, pk),
+                )
+                job = conn.execute(
+                    "SELECT id, status FROM queue_jobs WHERE post_id=?", (pk,)
+                ).fetchone()
+                if job:
+                    conn.execute(
+                        """
+                        UPDATE queue_jobs SET
+                          status='pending', attempts=0, last_error=NULL,
+                          result_status=NULL, updated_at=?
+                        WHERE id=?
+                        """,
+                        (now, job["id"]),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO queue_jobs(post_id, status, attempts, created_at, updated_at)
+                        VALUES (?, 'pending', 0, ?, ?)
+                        """,
+                        (pk, now, now),
+                    )
+                return True
+
+    def heal_status_desync(self) -> dict[str, int]:
+        """
+        Fix posts stuck as 'queued' while their queue job is already done,
+        and mark published analyses that somehow lost terminal status.
+        """
+        now = _utcnow()
+        fixed = {"queued_done": 0, "orphan_queued": 0}
+        with self._lock:
+            with self.connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT p.id AS pid, q.result_status
+                    FROM posts p
+                    JOIN queue_jobs q ON q.post_id = p.id
+                    WHERE p.status = 'queued' AND q.status = 'done'
+                    """
+                ).fetchall()
+                for r in rows:
+                    st = r["result_status"] or "published"
+                    if not (
+                        st.startswith("skipped:")
+                        or st.startswith("published")
+                        or st in _TERMINAL_STATUSES
+                    ):
+                        st = "published"
+                    conn.execute(
+                        "UPDATE posts SET status=?, updated_at=? WHERE id=?",
+                        (st, now, r["pid"]),
+                    )
+                    fixed["queued_done"] += 1
+                # Any post with analysis still open/queued → close as published
+                rows2 = conn.execute(
+                    """
+                    SELECT p.id AS pid, q.id AS qid, q.status AS qst
+                    FROM posts p
+                    LEFT JOIN queue_jobs q ON q.post_id = p.id
+                    WHERE EXISTS (SELECT 1 FROM analyses a WHERE a.post_id = p.id)
+                      AND (
+                        p.status IN ('queued', 'failed', 'new')
+                        OR q.status IN ('pending', 'failed')
+                      )
+                    """
+                ).fetchall()
+                seen_pid: set[int] = set()
+                for r in rows2:
+                    pid = int(r["pid"])
+                    if pid not in seen_pid:
+                        conn.execute(
+                            "UPDATE posts SET status='published', updated_at=? WHERE id=?",
+                            (now, pid),
+                        )
+                        seen_pid.add(pid)
+                        fixed["orphan_queued"] += 1
+                    if r["qid"] is not None and r["qst"] in {"pending", "failed"}:
+                        conn.execute(
+                            """
+                            UPDATE queue_jobs SET
+                              status='done', result_status='published',
+                              last_error=NULL, updated_at=?
+                            WHERE id=?
+                            """,
+                            (now, r["qid"]),
+                        )
+        return fixed
+
+    def list_skipped_posts(
+        self,
+        *,
+        categories: tuple[str, ...] = ("satire_commentary",),
+        limit: int = 200,
+        max_age_hours: int | None = 72,
+    ) -> list[NewsPost]:
+        likes = [f"skipped:{c}" for c in categories]
+        if not likes:
+            return []
+        placeholders = ",".join("?" for _ in likes)
+        sql = f"""
+            SELECT * FROM posts
+            WHERE status IN ({placeholders})
+        """
+        params: list[Any] = list(likes)
+        if max_age_hours is not None:
+            # Keep retriage fresh — don't flood channel with old skips
+            sql += """
+              AND datetime(COALESCE(published_at, ingested_at, updated_at))
+                  >= datetime('now', ?)
+            """
+            params.append(f"-{int(max_age_hours)} hours")
+        sql += " ORDER BY post_id DESC LIMIT ?"
+        params.append(int(limit))
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_post(r) for r in rows]
 
     def prune_done_jobs(self, *, keep: int = 300) -> int:
         with self._lock:

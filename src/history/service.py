@@ -87,10 +87,12 @@ def get_country_history(
         except Exception as exc:
             errors.append(f"polity_labels: {exc}")
 
-    # --- ② Wikidata rulers (bounded; SPARQL can be slow) ---
+    # --- ② Wikidata office holders + dynasty/Wikipedia monarch lists ---
     rulers: list[dict[str, Any]] = []
     try:
         from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
+        from src.history import monarchs as monarchs_mod
 
         offices: list[str] = []
         for key in ("head_of_state_office", "head_of_government_office"):
@@ -98,18 +100,35 @@ def get_country_history(
                 offices.append(meta[key])
         offices.extend(wd.EXTRA_OFFICES.get(iso_u, []))
 
-        def _fetch_rulers() -> list[dict[str, Any]]:
+        def _fetch_office_rulers() -> list[dict[str, Any]]:
             return wd.rulers_for_country(iso_u, offices=offices, limit=rulers_limit)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            fut = pool.submit(_fetch_rulers)
+        def _fetch_historical_rulers() -> list[dict[str, Any]]:
+            return monarchs_mod.historical_rulers_for_country(iso_u)
+
+        office_rulers: list[dict[str, Any]] = []
+        hist_rulers: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_office = pool.submit(_fetch_office_rulers)
+            fut_hist = pool.submit(_fetch_historical_rulers)
             try:
-                rulers = fut.result(timeout=28)
+                office_rulers = fut_office.result(timeout=28)
             except FuturesTimeout:
                 errors.append("rulers: timeout")
-                rulers = []
-        if rulers:
+                office_rulers = []
+            try:
+                hist_rulers = fut_hist.result(timeout=45)
+            except FuturesTimeout:
+                errors.append("historical_rulers: timeout")
+                hist_rulers = []
+
+        rulers = monarchs_mod.merge_rulers(hist_rulers, office_rulers)
+        if office_rulers:
             sources_used.append("wikidata_rulers")
+        if any(r.get("source") == "wikidata_dynasty" for r in hist_rulers):
+            sources_used.append("wikidata_dynasties")
+        if any(r.get("source") == "wikipedia_list" for r in hist_rulers):
+            sources_used.append("wikipedia_monarchs")
     except Exception as exc:
         errors.append(f"rulers: {exc}")
         logger.warning("rulers failed: %s", exc)

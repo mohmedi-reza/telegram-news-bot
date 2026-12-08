@@ -11,7 +11,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.config import Settings, add_telegram_source, load_sources
-from src.pipeline import bootstrap_seen, ingest_new_posts, resolve_queue, run_once
+from src.pipeline import (
+    bootstrap_seen,
+    ingest_new_posts,
+    resolve_queue,
+    retriage_false_skips,
+    run_once,
+)
 from src.queue_store import QueueStore
 from src.telegram.publisher import TelegramClient
 
@@ -77,6 +83,20 @@ def cmd_queue(args: argparse.Namespace) -> int:
     )
     for line in store.summary_lines(limit=args.limit):
         print(line)
+    return 0
+
+
+def cmd_heal(args: argparse.Namespace) -> int:
+    """Fix stuck statuses + reopen false satire skips under new triage."""
+    store = QueueStore()
+    healed = store.heal_status_desync()
+    print(f"healed: {healed}")
+    n = retriage_false_skips(limit=args.limit)
+    print(f"retriage reopened: {n}")
+    stats = store.stats()
+    print(
+        f"queue pending={stats['pending']} failed={stats['failed']} done={stats['done']}"
+    )
     return 0
 
 
@@ -320,6 +340,13 @@ def build_parser() -> argparse.ArgumentParser:
     queue = sub.add_parser("queue", help="وضعیت صف دائمی")
     queue.add_argument("--limit", type=int, default=30)
     queue.set_defaults(func=cmd_queue)
+
+    heal = sub.add_parser(
+        "heal",
+        help="ترمیم وضعیت DB + بازکردن skipهای اشتباه satire برای تحلیل مجدد",
+    )
+    heal.add_argument("--limit", type=int, default=100)
+    heal.set_defaults(func=cmd_heal)
 
     loop = sub.add_parser("loop", help="حلقه مداوم ingest+resolve")
     loop.add_argument("--pages", type=int, default=1)

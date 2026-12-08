@@ -315,6 +315,10 @@ def rulers_for_country(
         seen.add(key)
         start_y = _year_from_xsd(start_raw)
         end_y = _year_from_xsd(_lit(b, "end"))
+        # Drop incomplete ancient tenures (no end date): they otherwise attach to
+        # every later polity when treated as open-ended.
+        if end_y is None and start_y is not None and start_y < 1800:
+            continue
         duration = None
         if start_y is not None and end_y is not None:
             duration = abs(end_y - start_y)
@@ -390,12 +394,41 @@ def guess_history_titles(name_fa: str, name_en: str) -> dict[str, str]:
     }
 
 
-# Extra offices when P1906/P1313 miss key roles
+# Extra offices when P1906/P1313 miss key historical roles
 EXTRA_OFFICES: dict[str, list[str]] = {
     "IR": [
-        "Q1073636",  # Supreme Leader of Iran
+        "Q332486",  # Supreme Leader of Iran
+        "Q1073636",  # Supreme Leader (alt)
+        "Q838380",  # President of Iran
+        "Q13561063",  # Prime Minister of Iran
+        "Q184299",  # Shah (used for Qajar/Pahlavi/Zand/Afshar…)
     ],
     "US": [
         "Q11696",  # President of the United States
+    ],
+    "TR": [
+        "Q1922067",  # President of Turkey
+        "Q15120934",  # Prime Minister of Turkey (historical)
+        "Q848328",  # Sultan of the Ottoman Empire
+    ],
+    "RU": [
+        "Q218144",  # President of Russia
+        "Q4482010",  # Premier of the Soviet Union
+        "Q211782",  # Emperor of Russia / Tsar role variants filled via country offices
+    ],
+    "GB": [
+        "Q14211",  # Prime Minister of the UK
+        "Q268804",  # Monarch of the UK
+    ],
+    "FR": [
+        "Q191954",  # President of France
+        "Q15112700",  # King of France (historic office item if present)
+    ],
+    "EG": [
+        "Q1589504",  # President of Egypt
+        "Q15112838",  # King of Egypt
+    ],
+    "SA": [
+        "Q39047",  # King of Saudi Arabia
     ],
 }

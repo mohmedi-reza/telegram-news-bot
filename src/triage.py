@@ -76,11 +76,13 @@ _MIL_DOMAIN = re.compile(
     r"(?:"
     r"موشک|پهپاد|تانک|جنگنده|ناو|ناوچه|بمب|توپخانه|پدافند|رادار|"
     r"ارتش|سپاه|نیروی\s*(?:هوایی|دریایی|زمینی)|تیپ|لشکر|گردان|"
+    r"پرواز|هواپیما|رجیستر|رهگیری\s*پرواز|تشریفاتی|"
     r"غزه|لبنان|سوریه|اوکراین|روسیه|اسرائیل|حماس|حزب[\u200c\s]*الله|"
     r"ناتو|پنتاگون|IDF|CCA|AMRAAM|F-?\d{2}|HIMARS|"
     r"جنگ|نبرد|جبهه|خط\s*مقدم|آتش[\u200c\s]*بس|مذاکر(?:ه|ات)\s*صلح|"
     r"تحریم\s*نظامی|مانور|رزمایش|پایگاه\s*(?:هوایی|نظامی)|"
-    r"Gaza|Ukraine|Israel|Lebanon|Syria|Russia|Pentagon|NATO"
+    r"Gaza|Ukraine|Israel|Lebanon|Syria|Russia|Pentagon|NATO|"
+    r"flight|aircraft|ADS-?B"
     r")",
     re.I,
 )
@@ -89,9 +91,10 @@ _ACTOR_ORGS = re.compile(
     r"(?:"
     r"وزارت|ارتش|سپاه|نیروی\s*هوایی|نیروی\s*دریایی|پنتاگون|کاخ\s*سفید|"
     r"کابینه|سخنگو|رئیس[\u200c\s]*جمهور|نخست[\u200c\s]*وزیر|کنست|معاون\s*اول|"
+    r"وزیر\s*امور\s*خارجه|وزیر\s*خارجه|وزیر\s*دفاع|"
     r"ناتو|حماس|حزب[\u200c\s]*الله|IDF|Reuters|رویترز|AP|AFP|"
     r"Pentagon|White\s+House|Netanyahu|نتانیاهو|ترامپ|Trump|"
-    r"پزشکیان|عارف"
+    r"پزشکیان|عارف|عراقچی|Araghchi"
     r")",
     re.I,
 )
@@ -297,12 +300,34 @@ def _punchline_hit(raw: str) -> bool:
     return False
 
 
-def triage_text(text: str, *, threshold: int = 42) -> TriageResult:
-    """
-    Cheap deterministic classifier.
+# Role/office words (not a closed name list) — structure of attribution
+_ROLE_WORD = re.compile(
+    r"(?:"
+    r"وزیر|رئیس|نخست[\u200c\s]*وزیر|سخنگو|فرمانده|دبیر|معاون|"
+    r"نماینده|مقام|دبیرکل|سفیر|ملک|پادشاه|رئیس[\u200c\s]*جمهور|"
+    r"minister|president|spokesman|commander|secretary|ambassador"
+    r")",
+    re.I,
+)
+# Specific tokens that make a claim searchable without knowing the topic
+_SPECIFIC_TOKEN = re.compile(
+    r"(?:"
+    r"\b[A-Z0-9]{1,2}-[A-Z0-9]{3,5}\b|"  # regs / codes
+    r"\b[A-Z]{2,}[A-Z0-9-]{2,}\b|"  # APKWS, CENTCOM, BBJ…
+    r"\d{1,2}\s*(?:ژانویه|فوریه|مارس|آوریل|مه|مه|ژوئن|ژوئیه|اوت|سپتامبر|اکتبر|نوامبر|دسامبر)|"
+    r"\d{1,2}\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b|"
+    r"۲۰\d{2}|20\d{2}"
+    r")",
+    re.I,
+)
 
-    High score → fact-checkable event/quote/stat (esp. mil/security domain).
-    Low score → satire, soft politics, promo, podcast, rhetorical jab → skip AI.
+
+def triage_text(text: str, *, threshold: int = 40) -> TriageResult:
+    """
+    Topic-agnostic gate: is there a *checkable claim*, or only junk/satire/promo?
+
+    We do NOT decide the subject (planes, missiles, oil, …). Subject discovery
+    and search queries belong to the AI browser_search step.
     """
     raw = (text or "").strip()
     if not raw or len(raw) < 12:
@@ -313,72 +338,79 @@ def triage_text(text: str, *, threshold: int = 42) -> TriageResult:
         return TriageResult(False, "empty", 0, ["بعد از پاکسازی چیزی نماند"], {"len": 0})
 
     signals: dict[str, int] = {"len": len(cleaned)}
-    score = 35
+    score = 40
     reasons: list[str] = []
 
-    # --- hard rejects first ---
-    promo = bool(_PROMO.search(raw) or _PROMO.search(cleaned))
-    meta = bool(_META_NOISE.search(raw) or _META_NOISE.search(cleaned))
-    if promo:
-        return TriageResult(
-            False,
-            "promo",
-            0,
-            ["تبلیغ/فروش سرویس"],
-            {"len": len(cleaned), "promo": 1},
-        )
-    if meta:
-        return TriageResult(
-            False,
-            "meta_noise",
-            0,
-            ["پادکست/لایو/متای کانال"],
-            {"len": len(cleaned), "meta": 1},
-        )
+    # --- hard rejects (shape, not topic) ---
+    if _PROMO.search(raw) or _PROMO.search(cleaned):
+        return TriageResult(False, "promo", 0, ["تبلیغ/فروش سرویس"], {"len": len(cleaned), "promo": 1})
+    if _META_NOISE.search(raw) or _META_NOISE.search(cleaned):
+        return TriageResult(False, "meta_noise", 0, ["پادکست/لایو/متای کانال"], {"len": len(cleaned), "meta": 1})
 
-    # --- positive ---
-    # Use cleaned text only — raw still has HIMARS/Lancer signatures that are not content.
-    mil = bool(_MIL_DOMAIN.search(cleaned))
-    if mil:
-        score += 18
-        signals["mil_domain"] = 1
-        reasons.append("حوزه نظامی/امنیتی")
+    # --- claim-structure positives (topic-agnostic) ---
+    quote_like = bool(re.search(r"[«»\"].{8,}|:\s*.{12,}", cleaned))
+    if quote_like:
+        score += 12
+        signals["quote_like"] = 1
+        reasons.append("ساختار نقل‌قول/اسناد")
+
+    if _ROLE_WORD.search(cleaned):
+        score += 10
+        signals["role"] = 1
+        reasons.append("نقش/سمت در متن")
 
     if _EVENT_VERBS.search(cleaned):
-        score += 22
+        score += 14
         signals["event_verb"] = 1
-        reasons.append("فعل/رویداد خبری")
-    if _ACTOR_ORGS.search(cleaned):
-        score += 10
-        signals["actor"] = 1
-        reasons.append("بازیگر/نهاد")
+        reasons.append("فعل رویدادی")
+
     if _STAT_RE.search(cleaned):
-        # Stats help only when mil/event-backed; domestic FX alone is weak
-        bump = 16 if mil or signals.get("event_verb") else 6
-        score += bump
+        score += 12
         signals["stat"] = 1
         reasons.append("عدد/آمار")
-    if _PLACE_HINT.search(cleaned):
-        score += 6
-        signals["place"] = 1
-        reasons.append("مکان")
+
+    if _SPECIFIC_TOKEN.search(raw) or _SPECIFIC_TOKEN.search(cleaned):
+        score += 10
+        signals["specific_token"] = 1
+        reasons.append("شناسه/تاریخ مشخص")
+
     if _NEWS_STRUCTURE.search(raw):
         score += 6
         signals["news_structure"] = 1
-        reasons.append("ساختار خبری")
+        reasons.append("قالب خبری")
 
-    if re.search(r"[«»\"].{8,}|:\s*.{12,}", cleaned):
+    # Optional soft boosts from known mil/place lexicons — NEVER a gate
+    if _MIL_DOMAIN.search(cleaned):
         score += 4
-        signals["quote_like"] = 1
+        signals["mil_hint"] = 1
+    if _PLACE_HINT.search(cleaned):
+        score += 3
+        signals["place_hint"] = 1
+    if _ACTOR_ORGS.search(cleaned):
+        score += 3
+        signals["known_actor_hint"] = 1
 
-    if len(cleaned) >= 180:
-        score += 4
+    if len(cleaned) >= 160:
+        score += 6
         signals["long"] = 1
-    elif len(cleaned) < 70:
-        score -= 8
+    elif len(cleaned) < 60:
+        score -= 10
         signals["short"] = 1
 
-    # --- negative ---
+    # Assertive claim if structure says so — independent of emoji / topic list
+    assertive = (
+        signals.get("quote_like", 0)
+        + signals.get("event_verb", 0)
+        + signals.get("stat", 0)
+        + signals.get("specific_token", 0)
+        + signals.get("role", 0)
+    )
+    signals["assertive"] = assertive
+    if assertive >= 2:
+        score += 8
+        reasons.append("ادعای قابل‌بررسی")
+
+    # --- negatives: only kill when claim structure is weak ---
     rhetorical = bool(_RHETORICAL.search(cleaned) or _RHETORICAL.search(raw))
     mockery = bool(_MOCKERY.search(cleaned) or _MOCKERY.search(raw))
     second_person = bool(_SECOND_PERSON.search(cleaned))
@@ -390,79 +422,66 @@ def triage_text(text: str, *, threshold: int = 42) -> TriageResult:
     punchline = _punchline_hit(raw)
 
     if rhetorical:
-        score -= 28
+        score -= 18 if assertive < 2 else 6
         signals["rhetorical"] = 1
-        reasons.append("سؤال/لحن بلاغی")
+        reasons.append("لحن بلاغی")
     if mockery:
-        score -= 28
+        score -= 22 if assertive < 2 else 8
         signals["mockery"] = 1
-        reasons.append("مسخره/طنز/نیش")
+        reasons.append("مسخره/نیش")
     if second_person:
-        score -= 20
+        score -= 16 if assertive < 2 else 4
         signals["second_person"] = 1
         reasons.append("خطاب مخاطب")
     if opinion:
-        score -= 16
+        score -= 14 if assertive < 2 else 4
         signals["opinion"] = 1
-        reasons.append("نظر/انشا")
-    if soft:
-        score -= 22
+        reasons.append("نظر شخصی")
+    if soft and assertive < 2:
+        score -= 16
         signals["soft_politics"] = 1
-        reasons.append("سیاست/اقتصاد نرم (غیررویداد)")
+        reasons.append("سیاست نرم بدون ادعا")
     if reinterpret:
-        score -= 26
+        score -= 22 if assertive < 2 else 6
         signals["reinterpret"] = 1
         reasons.append("بازتفسیر طعنه‌آمیز")
     if humor:
-        score -= 24
-        signals["humor_emoji"] = 1
-        reasons.append("ایموجی طنز")
-    if lifestyle and not mil:
-        score -= 20
+        # Emoji alone never decides — only matters with weak claim + satire cues
+        if assertive >= 2 and not (mockery or reinterpret or punchline):
+            score -= 2
+            signals["humor_emoji"] = 1
+            reasons.append("ایموجی تزئینی")
+        else:
+            score -= 16
+            signals["humor_emoji"] = 1
+            reasons.append("ایموجی طنز")
+    if lifestyle and assertive < 2:
+        score -= 16
         signals["lifestyle"] = 1
-        reasons.append("نقل سبک‌زندگی/صرفه‌جویی")
-    if punchline:
-        score -= 18
+        reasons.append("سبک‌زندگی")
+    if punchline and assertive < 2:
+        score -= 16
         signals["punchline"] = 1
-        reasons.append("ضربه آخر طنز/سوال")
-
-    # Soft domestic content without mil domain collapses claimability
-    hard = (
-        signals.get("event_verb", 0)
-        + signals.get("mil_domain", 0)
-        + (1 if signals.get("stat") and mil else 0)
-    )
-    if not mil and (soft or lifestyle or humor or reinterpret or mockery or rhetorical):
-        score -= 14
-        signals["off_domain_soft"] = 1
-        reasons.append("خارج از حوزه نظامی + لحن نرم/طنز")
-
-    if hard == 0 and (rhetorical or mockery or second_person or opinion or soft):
-        score -= 10
-        signals["no_hard_anchor"] = 1
+        reasons.append("ضربه آخر طنز")
 
     score = max(0, min(100, score))
 
-    # Category decision
-    if mockery and (rhetorical or second_person or punchline or reinterpret or humor):
+    # Category from *shape*, not from topic vocabulary
+    if (mockery or reinterpret) and assertive < 2:
         category: Category = "satire_commentary"
-    elif reinterpret or (punchline and (soft or humor)):
+    elif punchline and humor and assertive < 2:
         category = "satire_commentary"
-    elif humor and (lifestyle or soft or signals.get("quote_like")):
-        category = "satire_commentary"
-    elif rhetorical and hard == 0:
+    elif rhetorical and assertive < 2:
         category = "rhetorical"
-    elif soft and not mil and hard == 0:
+    elif soft and assertive < 2:
         category = "soft_politics"
-    elif (opinion or second_person or lifestyle) and hard == 0:
+    elif (opinion or second_person or lifestyle) and assertive < 2:
         category = "pure_opinion"
-    elif signals.get("stat") and mil and score >= threshold:
+    elif signals.get("stat") and score >= threshold:
         category = "stat_claim"
-    elif signals.get("quote_like") and mil and score >= threshold:
+    elif quote_like and score >= threshold:
         category = "quote_claim"
-    elif mil and score >= threshold:
-        category = "event_report"
-    elif score >= threshold and hard > 0:
+    elif score >= threshold and assertive >= 1:
         category = "event_report"
     else:
         category = "unknown"
@@ -476,19 +495,11 @@ def triage_text(text: str, *, threshold: int = 42) -> TriageResult:
         "meta_noise",
         "empty",
     }
-    worth = score >= threshold and category not in skip_cats
-
-    # Final safety: soft/satire signals without mil never publish to AI
-    if worth and not mil and (soft or humor or reinterpret or lifestyle):
-        worth = False
-        if category not in skip_cats:
-            category = "soft_politics"
-        reasons.append("قفل ایمنی: نرم/طنز بدون حوزه نظامی")
+    worth = score >= threshold and category not in skip_cats and assertive >= 1
 
     if not worth and not reasons:
-        reasons.append("امتیاز claimability پایین")
+        reasons.append("ادعا/ساختار قابل‌بررسی دیده نشد")
 
-    # de-dupe reasons preserve order
     seen: set[str] = set()
     uniq: list[str] = []
     for r in reasons:
